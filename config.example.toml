@@ -1,0 +1,19 @@
+# Copy to config.toml (gitignored) and edit. `~` is expanded.
+
+[suwayomi]
+# Suwayomi server's base URL.
+url = "http://127.0.0.1:4567"
+# Suwayomi's download folder (the one containing `mangas/`).
+downloads_dir = "~/path/to/Suwayomi/Downloads"
+# Suwayomi's local source folder; processed series are written here.
+local_source_dir = "~/path/to/Suwayomi/Local"
+
+[paths]
+# Folder of upscaling models (.pth / .safetensors), scanned recursively.
+models_dir = "~/path/to/Models"
+# Where Sloppyomi keeps its database and temporary files.
+data_dir = "data"
+
+[jobs]
+# Refuse to start a job if free disk space would drop below this.
+min_free_gb = 10

@@ -153,3 +153,14 @@ vite.config.ts.timestamp-*
 
 # Private design notes
 docs/
+
+# Sloppyomi local state (never commit real paths, models or pages)
+config.toml
+data/
+*.pth
+*.safetensors
+*.cbz
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
