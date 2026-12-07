@@ -209,3 +209,18 @@ class ModelUpscaler:
     def upscale(self, image: Image.Image, step) -> Image.Image:
         out, _ = upscale_image(self.model(step.model), image, step.tile, step.overlap)
         return out
+
+
+def device_info() -> tuple[str, int | None]:
+    """The device workers report: its type and memory in MB (system memory on MPS)."""
+    device = pick_device()
+    if device.type == "cuda":
+        props = torch.cuda.get_device_properties(0)
+        return f"cuda:{props.name}", props.total_memory // 2**20
+    if device.type == "mps":
+        import subprocess
+
+        out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True)
+        memory = int(out.stdout) // 2**20 if out.returncode == 0 else None
+        return "mps", memory
+    return "cpu", None

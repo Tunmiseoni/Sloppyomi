@@ -17,7 +17,11 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sloppyomi.chapters import natural_key
-from sloppyomi.steps import AnyStep, Encode, Page, Upscaler, encode, run_step
+from sloppyomi.steps import AnyStep, Encode, Page, Route, Upscale, Upscaler, encode, run_step
+
+# Output CBZs carry their settings hash in the zip comment, so finished
+# chapters can be recognised without the database.
+_COMMENT_PREFIX = b"sloppyomi settings="
 
 # Starter preset models, from github.com/the-database/MangaJaNai releases.
 MANGAJANAI_2X = "2x_MangaJaNai_1200p_V1_ESRGAN_70k.pth"
@@ -40,6 +44,21 @@ class Preset(BaseModel):
     @property
     def encode_step(self) -> Encode:
         return self.steps[-1]
+
+    def model_names(self) -> list[str]:
+        """Every model the preset can use, including inside route steps."""
+        names: list[str] = []
+
+        def walk(steps):
+            for step in steps:
+                if isinstance(step, Upscale) and step.model not in names:
+                    names.append(step.model)
+                elif isinstance(step, Route):
+                    walk(step.grayscale)
+                    walk(step.colour)
+
+        walk(self.steps)
+        return names
 
     def settings_hash(self) -> str:
         """Hash of the steps' settings (not the name), to tell whether output is stale."""
@@ -111,6 +130,7 @@ def run_chapter(
     upscaler: Upscaler,
     work_dir: Path | None = None,
     extra_files: dict[str, bytes] | None = None,
+    settings_hash: str | None = None,
     on_page: Callable[[int, Page], None] | None = None,
 ) -> Path:
     """Process a chapter's pages into `output` (a .cbz), atomically.
@@ -139,5 +159,19 @@ def run_chapter(
                 zf.write(tmp_dir / name, name)
             for name, data in (extra_files or {}).items():
                 zf.writestr(name, data)
+            if settings_hash:
+                zf.comment = _COMMENT_PREFIX + settings_hash.encode()
         os.replace(part, output)
     return output
+
+
+def output_settings_hash(path: Path) -> str | None:
+    """The settings hash stamped into an output CBZ, if any."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            comment = zf.comment
+    except OSError, zipfile.BadZipFile:
+        return None
+    if comment.startswith(_COMMENT_PREFIX):
+        return comment[len(_COMMENT_PREFIX) :].decode()
+    return None

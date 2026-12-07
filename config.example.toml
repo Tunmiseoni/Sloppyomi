@@ -17,3 +17,14 @@ data_dir = "data"
 [jobs]
 # Refuse to start a job if free disk space would drop below this.
 min_free_gb = 10
+
+[server]
+# Address for the web UI and worker API. Keep 127.0.0.1 unless remote
+# workers need to connect.
+host = "127.0.0.1"
+port = 4568
+# Token workers present to the server. If unset, one is generated into
+# data_dir/worker_token on first start.
+# worker_token = "..."
+# Run a worker on this machine alongside the server.
+local_worker = true

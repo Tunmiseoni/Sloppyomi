@@ -1,6 +1,7 @@
 """Command-line entry point."""
 
 import argparse
+import contextlib
 import sys
 from pathlib import Path
 
@@ -125,6 +126,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         upscaler,
         work_dir=cfg.data_dir / "tmp",
         extra_files={"ComicInfo.xml": comic_info} if comic_info else None,
+        settings_hash=preset.settings_hash(),
         on_page=progress,
     )
     total = time.perf_counter() - start
@@ -158,27 +160,20 @@ def cmd_series(args: argparse.Namespace) -> int:
     return 0
 
 
-def _parse_range(text: str | None) -> tuple[float, float]:
-    if not text:
-        return float("-inf"), float("inf")
-    low, _, high = text.partition("-")
-    return float(low), float(high) if high else float(low)
-
-
 def cmd_process(args: argparse.Namespace) -> int:
     """Run a preset over a series' downloaded chapters into the local source."""
     import time
 
-    from sloppyomi import chapters, local, pipeline, suwayomi, upscale
+    from sloppyomi import chapters, local, pipeline, planner, suwayomi, upscale
 
     try:
         cfg = config.load(args.config)
         preset = pipeline.load_preset(args.preset)
-        low, high = _parse_range(args.chapters)
+        low, high = planner.parse_range(args.chapters)
         client = suwayomi.Client(cfg.suwayomi.url)
         manga = client.manga(args.manga_id)
         chapter_list = client.chapters(args.manga_id)
-    except (config.ConfigError, ValueError, suwayomi.SuwayomiError) as e:
+    except (config.ConfigError, ValueError, planner.PlanError, suwayomi.SuwayomiError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
@@ -204,8 +199,8 @@ def cmd_process(args: argparse.Namespace) -> int:
 
     for n, stored in enumerate(selected, 1):
         output = folder / names[stored.chapter.id]
-        if output.exists():
-            print(f"[{n}/{len(selected)}] {output.name}: already done, skipping")
+        if pipeline.output_settings_hash(output) == preset.settings_hash():
+            print(f"[{n}/{len(selected)}] {output.name}: up to date, skipping")
             continue
         count = len(stored.page_names())
         start = time.perf_counter()
@@ -217,12 +212,178 @@ def cmd_process(args: argparse.Namespace) -> int:
             upscaler,
             work_dir=cfg.data_dir / "tmp",
             extra_files={"ComicInfo.xml": comic_info} if comic_info else None,
+            settings_hash=preset.settings_hash(),
             on_page=lambda i, page, count=count: print(
                 f"  page {i + 1}/{count}", end="\r", flush=True
             ),
         )
         took = time.perf_counter() - start
         print(f"[{n}/{len(selected)}] {output.name}: {count} pages in {took:.0f} s")
+    return 0
+
+
+def _store(cfg):
+    from sloppyomi.jobs import Store
+
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    return Store(cfg.data_dir / "sloppyomi.db")
+
+
+def _supervise_worker(args: argparse.Namespace, stop) -> None:
+    """Run `sloppyomi worker` as a child process, restarting it if it exits."""
+    import subprocess
+
+    command = [sys.executable, "-m", "sloppyomi.cli"]
+    if args.config:
+        command += ["--config", str(args.config)]
+    command.append("worker")
+    while not stop.is_set():
+        proc = subprocess.Popen(command)
+        while proc.poll() is None and not stop.is_set():
+            stop.wait(1)
+        if stop.is_set():
+            proc.terminate()
+            proc.wait(timeout=30)
+            return
+        print(f"worker exited with {proc.returncode}; restarting in 5 s", file=sys.stderr)
+        stop.wait(5)
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Run the web server (and, by default, a local worker)."""
+    import threading
+
+    import uvicorn
+
+    from sloppyomi import web
+
+    try:
+        cfg = config.load(args.config)
+    except config.ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if not web.is_loopback(cfg.server.host):
+        print(
+            f"error: server.host = {cfg.server.host}: the job API has no login yet, "
+            "so only loopback addresses are allowed",
+            file=sys.stderr,
+        )
+        return 1
+
+    app = web.create_app(cfg, _store(cfg), config.worker_token(cfg))
+    stop = threading.Event()
+    supervisor = None
+    if cfg.server.local_worker and not args.no_worker:
+        supervisor = threading.Thread(target=_supervise_worker, args=(args, stop), daemon=True)
+        supervisor.start()
+    try:
+        uvicorn.run(app, host=cfg.server.host, port=cfg.server.port, log_level="warning")
+    finally:
+        stop.set()
+        if supervisor:
+            supervisor.join(timeout=35)
+    return 0
+
+
+def cmd_worker(args: argparse.Namespace) -> int:
+    """Lease chapters from the server and process them, until interrupted."""
+    import logging
+
+    from sloppyomi.worker import ServerClient, Worker
+
+    try:
+        cfg = config.load(args.config)
+    except config.ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s worker: %(message)s")
+    # httpx logs every request at INFO, including lease tokens in URLs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    client = ServerClient(args.server or cfg.server.url, args.token or config.worker_token(cfg))
+    worker = Worker(client, cfg.models_dir, cfg.data_dir / "tmp")
+    with contextlib.suppress(KeyboardInterrupt):
+        worker.run_forever()
+    return 0
+
+
+def _api(args: argparse.Namespace):
+    import httpx
+
+    cfg = config.load(args.config)
+    return httpx.Client(base_url=cfg.server.url, timeout=600)
+
+
+def _api_error(r) -> str:
+    try:
+        return r.json().get("detail", r.text)
+    except ValueError:
+        return r.text
+
+
+def _fmt_time(ts: float | None) -> str:
+    import datetime as dt
+
+    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else "-"
+
+
+def cmd_job(args: argparse.Namespace) -> int:
+    """Add, list, show or cancel jobs on the running server."""
+    import httpx
+
+    try:
+        with _api(args) as api:
+            if args.job_command == "add":
+                r = api.post(
+                    "/api/jobs",
+                    json={
+                        "manga_id": args.manga_id,
+                        "preset": args.preset,
+                        "chapters": args.chapters,
+                        "start": args.at,
+                    },
+                )
+                if r.status_code != 201:
+                    print(f"error: {_api_error(r)}", file=sys.stderr)
+                    return 1
+                job = r.json()
+                todo = job["chapters"] - job["skipped"]
+                when = f", starts {_fmt_time(job['start_at'])}" if job["start_at"] else ""
+                print(f"job {job['id']}: {todo} chapters queued, {job['skipped']} up to date{when}")
+            elif args.job_command == "list":
+                for job in api.get("/api/jobs").json():
+                    c = job["chapters"]
+                    finished = c.get("done", 0) + c.get("skipped", 0)
+                    print(
+                        f"{job['id']:4}  {job['status']:9}  {finished}/{sum(c.values())} ch"
+                        f"  {job['title']}"
+                        + (f"  (starts {_fmt_time(job['start_at'])})" if job["start_at"] else "")
+                        + (f"  [{job['error']}]" if job["error"] else "")
+                    )
+            elif args.job_command == "show":
+                r = api.get(f"/api/jobs/{args.job_id}")
+                if r.status_code != 200:
+                    print(f"error: {_api_error(r)}", file=sys.stderr)
+                    return 1
+                job = r.json()
+                print(f"job {job['id']}: {job['title']} ({job['status']})")
+                for ch in job["chapter_list"]:
+                    extra = ""
+                    if ch["status"] == "leased":
+                        extra = f"  page {ch['progress']}/{ch['pages']} on {ch['worker']}"
+                    elif ch["status"] == "done" and ch["seconds"]:
+                        extra = f"  {ch['seconds']:.0f} s"
+                    elif ch["error"]:
+                        extra = f"  {ch['error']}"
+                    print(f"  {ch['status']:8} {ch['name']}{extra}")
+            elif args.job_command == "cancel":
+                r = api.post(f"/api/jobs/{args.job_id}/cancel")
+                if r.status_code != 204:
+                    print(f"error: {_api_error(r)}", file=sys.stderr)
+                    return 1
+                print(f"job {args.job_id} cancelled")
+    except (config.ConfigError, httpx.HTTPError) as e:
+        print(f"error: {e} (is `sloppyomi serve` running?)", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -269,6 +430,29 @@ def build_parser() -> argparse.ArgumentParser:
     proc.add_argument("--preset", required=True, help="starter preset key or preset JSON file")
     proc.add_argument("--chapters", help="chapter number or range, e.g. 5 or 1-10 (default: all)")
     proc.set_defaults(func=cmd_process)
+
+    serve = sub.add_parser("serve", help="run the server and a local worker")
+    serve.add_argument("--no-worker", action="store_true", help="don't start a local worker")
+    serve.set_defaults(func=cmd_serve)
+
+    work = sub.add_parser("worker", help="process chapters leased from a server")
+    work.add_argument("--server", help="server URL (default: from config)")
+    work.add_argument("--token", help="worker token (default: $SLOPPYOMI_TOKEN or local token)")
+    work.set_defaults(func=cmd_worker)
+
+    job = sub.add_parser("job", help="manage jobs on the running server")
+    job_sub = job.add_subparsers(dest="job_command", required=True)
+    add = job_sub.add_parser("add", help="queue a preset over a series")
+    add.add_argument("manga_id", type=int)
+    add.add_argument("--preset", required=True)
+    add.add_argument("--chapters", help="chapter number or range (default: all downloaded)")
+    add.add_argument("--at", help="start time: HH:MM (next occurrence) or ISO date-time")
+    job_sub.add_parser("list", help="list jobs")
+    show = job_sub.add_parser("show", help="show a job's chapters")
+    show.add_argument("job_id", type=int)
+    cancel = job_sub.add_parser("cancel", help="cancel a job")
+    cancel.add_argument("job_id", type=int)
+    job.set_defaults(func=cmd_job)
     return parser
 
 

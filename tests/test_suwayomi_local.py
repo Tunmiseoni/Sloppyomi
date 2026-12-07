@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from sloppyomi import chapters, local, pipeline
-from sloppyomi.cli import _parse_range
+from sloppyomi.planner import parse_range
 from sloppyomi.suwayomi import Chapter, Manga, valid_filename
 
 MANGA = Manga(
@@ -189,8 +189,8 @@ def test_run_chapter_from_cbz_keeps_comic_info(downloads, tmp_path):
 # --- CLI helpers ---
 
 
-def test_parse_range():
-    assert _parse_range(None) == (float("-inf"), float("inf"))
-    assert _parse_range("5") == (5, 5)
-    assert _parse_range("1-10") == (1, 10)
-    assert _parse_range("2.5-3") == (2.5, 3)
+def testparse_range():
+    assert parse_range(None) == (float("-inf"), float("inf"))
+    assert parse_range("5") == (5, 5)
+    assert parse_range("1-10") == (1, 10)
+    assert parse_range("2.5-3") == (2.5, 3)

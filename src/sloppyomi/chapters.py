@@ -25,7 +25,7 @@ def natural_key(name: str) -> list:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
-def _is_page(name: str) -> bool:
+def is_page(name: str) -> bool:
     path = PurePosixPath(name)
     hidden = any(part.startswith((".", "__MACOSX")) for part in path.parts)
     return not hidden and path.suffix.lower() in IMAGE_EXTENSIONS
@@ -45,9 +45,9 @@ class StoredChapter:
     def page_names(self) -> list[str]:
         if self.is_cbz:
             with zipfile.ZipFile(self.path) as zf:
-                names = [n for n in zf.namelist() if not n.endswith("/") and _is_page(n)]
+                names = [n for n in zf.namelist() if not n.endswith("/") and is_page(n)]
         else:
-            names = [p.name for p in self.path.iterdir() if p.is_file() and _is_page(p.name)]
+            names = [p.name for p in self.path.iterdir() if p.is_file() and is_page(p.name)]
         return sorted(names, key=natural_key)
 
     def pages(self) -> Iterator[Page]:
