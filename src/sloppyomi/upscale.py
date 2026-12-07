@@ -9,6 +9,7 @@ import math
 import resource
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -167,3 +168,44 @@ def upscale_image(
     if out.shape[2] == 1:
         out = out[:, :, 0]
     return Image.fromarray(out), stats
+
+
+def find_model(name: str, models_dir: Path) -> Path:
+    """A model path as given, or else the file of that name inside `models_dir`."""
+    path = Path(name).expanduser()
+    if path.is_file():
+        return path
+    matches = sorted(models_dir.rglob(path.name))
+    if not matches:
+        raise FileNotFoundError(f"model not found: {name} (searched {models_dir})")
+    return matches[0]
+
+
+class ModelUpscaler:
+    """Runs upscale steps, keeping the most recently used models loaded.
+
+    A preset that routes by page type alternates between two models, so two
+    are kept by default; more would not fit alongside activations in 8 GB.
+    """
+
+    def __init__(self, models_dir: Path, device: torch.device | None = None, keep: int = 2):
+        self.models_dir = models_dir
+        self.device = device or pick_device()
+        self.keep = keep
+        self._models: OrderedDict[str, spandrel.ImageModelDescriptor] = OrderedDict()
+
+    def model(self, name: str) -> spandrel.ImageModelDescriptor:
+        if name in self._models:
+            self._models.move_to_end(name)
+            return self._models[name]
+        while len(self._models) >= self.keep:
+            self._models.popitem(last=False)
+            if self.device.type == "mps":
+                torch.mps.empty_cache()
+        model = load_model(find_model(name, self.models_dir), self.device)
+        self._models[name] = model
+        return model
+
+    def upscale(self, image: Image.Image, step) -> Image.Image:
+        out, _ = upscale_image(self.model(step.model), image, step.tile, step.overlap)
+        return out
