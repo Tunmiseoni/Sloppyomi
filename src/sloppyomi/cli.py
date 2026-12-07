@@ -236,7 +236,7 @@ def _supervise_worker(args: argparse.Namespace, stop) -> None:
     command = [sys.executable, "-m", "sloppyomi.cli"]
     if args.config:
         command += ["--config", str(args.config)]
-    command.append("worker")
+    command += ["worker", "--exit-with-parent"]
     while not stop.is_set():
         proc = subprocess.Popen(command)
         while proc.poll() is None and not stop.is_set():
@@ -285,6 +285,21 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _exit_with_parent() -> None:
+    """Exit when the supervising server goes away, even if it was killed outright."""
+    import os
+    import threading
+
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            threading.Event().wait(2)
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def cmd_worker(args: argparse.Namespace) -> int:
     """Lease chapters from the server and process them, until interrupted."""
     import logging
@@ -301,6 +316,8 @@ def cmd_worker(args: argparse.Namespace) -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     client = ServerClient(args.server or cfg.server.url, args.token or config.worker_token(cfg))
     worker = Worker(client, cfg.models_dir, cfg.data_dir / "tmp")
+    if args.exit_with_parent:
+        _exit_with_parent()
     with contextlib.suppress(KeyboardInterrupt):
         worker.run_forever()
     return 0
@@ -438,6 +455,7 @@ def build_parser() -> argparse.ArgumentParser:
     work = sub.add_parser("worker", help="process chapters leased from a server")
     work.add_argument("--server", help="server URL (default: from config)")
     work.add_argument("--token", help="worker token (default: $SLOPPYOMI_TOKEN or local token)")
+    work.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)
     work.set_defaults(func=cmd_worker)
 
     job = sub.add_parser("job", help="manage jobs on the running server")
