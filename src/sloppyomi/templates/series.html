@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import bar, job_status %}
+{% from "_macros.html" import bar, job_status, output_select %}
 {% set section = "series" %}
 {% block title %}{{ manga.title }} – Sloppyomi{% endblock %}
 {% block main %}
@@ -8,7 +8,8 @@
   <div>
     <h1>{{ manga.title }}</h1>
     <p class="muted">{{ on_disk|length }} chapter{{ "s" if on_disk|length != 1 }} downloaded, from {{ manga.source_dir }}.
-      {% if flagged != on_disk|length %}Suwayomi marks {{ flagged }} as downloaded; the others were found on disk under their old names.{% endif %}</p>
+      {% if flagged != on_disk|length %}Suwayomi marks {{ flagged }} as downloaded; the others were found on disk under their old names.{% endif %}
+      {% if replaced %}{{ replaced }} {{ "has" if replaced == 1 else "have" }} been replaced in place; Sloppyomi reads {{ "its" if replaced == 1 else "their" }} kept original{{ "s" if replaced != 1 }}.{% endif %}</p>
   </div>
 </div>
 
@@ -36,8 +37,10 @@
   <div class="actions"><button type="submit">Preview these pages</button></div>
 
   <h2>Process without a preview</h2>
-  <p class="muted">Chapters already processed with the same settings are skipped. {{ free_bytes|bytes }} free on disk.</p>
+  <p class="muted">Chapters already processed with the same settings are skipped. {{ free_bytes|bytes }} free on disk.
+    Writing to the downloads replaces the pages Suwayomi shows for those chapters, keeping reading progress and tracking; the originals are kept and can be restored from the job page.</p>
   <div class="row">
+    {{ output_select(form.output) }}
     <label>Chapters<input name="chapters" placeholder="All, or e.g. 1-10" value="{{ form.chapters or '' }}"></label>
     <label>Start at<input name="start" placeholder="Now, or e.g. 01:00" value="{{ form.start or '' }}"></label>
     <button class="quiet" type="submit" formaction="/series/{{ manga.id }}/jobs">Start job</button>

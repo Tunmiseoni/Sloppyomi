@@ -352,7 +352,7 @@ def _fmt_time(ts: float | None) -> str:
 
 
 def cmd_job(args: argparse.Namespace) -> int:
-    """Add, list, show or cancel jobs on the running server."""
+    """Add, list, show or cancel jobs, or undo replacing downloads, on the running server."""
     import httpx
 
     try:
@@ -365,6 +365,7 @@ def cmd_job(args: argparse.Namespace) -> int:
                         "preset": args.preset,
                         "chapters": args.chapters,
                         "start": args.at,
+                        "output": args.output,
                     },
                 )
                 if r.status_code != 201:
@@ -390,7 +391,10 @@ def cmd_job(args: argparse.Namespace) -> int:
                     print(f"error: {_api_error(r)}", file=sys.stderr)
                     return 1
                 job = r.json()
-                print(f"job {job['id']}: {job['title']} ({job['status']})")
+                print(
+                    f"job {job['id']}: {job['title']} ({job['status']}, "
+                    f"output: {job['output_mode']})"
+                )
                 for ch in job["chapter_list"]:
                     extra = ""
                     if ch["status"] == "leased":
@@ -406,6 +410,22 @@ def cmd_job(args: argparse.Namespace) -> int:
                     print(f"error: {_api_error(r)}", file=sys.stderr)
                     return 1
                 print(f"job {args.job_id} cancelled")
+            elif args.job_command == "restore":
+                r = api.post(f"/api/jobs/{args.job_id}/restore")
+                if r.status_code != 200:
+                    print(f"error: {_api_error(r)}", file=sys.stderr)
+                    return 1
+                result = r.json()
+                print(f"restored the originals of {result['restored']} chapter(s)")
+                for error in result["errors"]:
+                    print(f"  not restored: {error}", file=sys.stderr)
+                return 1 if result["errors"] else 0
+            elif args.job_command == "delete-originals":
+                r = api.post(f"/api/jobs/{args.job_id}/delete-originals")
+                if r.status_code != 200:
+                    print(f"error: {_api_error(r)}", file=sys.stderr)
+                    return 1
+                print(f"deleted the kept originals of {r.json()['deleted']} chapter(s)")
     except (config.ConfigError, httpx.HTTPError) as e:
         print(f"error: {e} (is `sloppyomi serve` running?)", file=sys.stderr)
         return 1
@@ -475,11 +495,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument("--chapters", help="chapter number or range (default: all downloaded)")
     add.add_argument("--at", help="start time: HH:MM (next occurrence) or ISO date-time")
+    add.add_argument(
+        "--output",
+        choices=["entry", "replace", "both"],
+        default="entry",
+        help="write to a new local-source entry (default), replace the downloads "
+        "in place (originals kept), or both",
+    )
     job_sub.add_parser("list", help="list jobs")
     show = job_sub.add_parser("show", help="show a job's chapters")
     show.add_argument("job_id", type=int)
     cancel = job_sub.add_parser("cancel", help="cancel a job")
     cancel.add_argument("job_id", type=int)
+    restore = job_sub.add_parser(
+        "restore", help="put back the originals of downloads a job replaced"
+    )
+    restore.add_argument("job_id", type=int)
+    forget = job_sub.add_parser(
+        "delete-originals", help="delete the kept originals of downloads a job replaced"
+    )
+    forget.add_argument("job_id", type=int)
     job.set_defaults(func=cmd_job)
     return parser
 

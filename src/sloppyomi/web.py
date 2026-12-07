@@ -7,6 +7,7 @@ non-worker requests must name a loopback host (against DNS rebinding) and
 changes must not come from another site (against cross-site requests).
 """
 
+import asyncio
 import ipaddress
 import os
 import secrets
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from sloppyomi import chapters, pipeline, planner, suwayomi, ui
+from sloppyomi import chapters, pipeline, planner, replace, suwayomi, ui
 from sloppyomi.config import Config
 from sloppyomi.jobs import Store
 
@@ -54,6 +55,7 @@ class NewJob(BaseModel):
     preset: str  # starter key, saved preset name, or a preset file path on the server
     chapters: str | None = None  # "5" or "1-10"
     start: str | None = None  # "01:00" or an ISO date-time
+    output: str = "entry"  # "entry", "replace" (the downloads, keeping backups) or "both"
 
 
 def _zip_source(stored: chapters.StoredChapter, page: str | None) -> Path:
@@ -163,9 +165,11 @@ def create_app(
     @app.put("/api/worker/leases/{lease_token}/result", dependencies=[Depends(worker_auth)])
     async def result(lease_token: str, request: Request, x_seconds: float = Header(0.0)):
         lease = live_lease(lease_token)
-        output = Path(lease.output_path)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        part = output.with_name(f"{output.name}.{lease_token[:8]}.part")
+        # Jobs that only replace downloads have no entry output; stage in the data dir.
+        output = Path(lease.output_path) if lease.output_path else None
+        staging = output.parent if output else cfg.data_dir / "tmp"
+        staging.mkdir(parents=True, exist_ok=True)
+        part = staging / f"{output.name if output else 'replace'}.{lease_token[:8]}.part"
         try:
             with part.open("wb") as f:
                 async for chunk in request.stream():
@@ -173,10 +177,21 @@ def create_app(
             _check_output(part, lease.settings_hash)
             # Re-check: the lease may have expired or been cancelled during upload.
             live_lease(lease_token)
-            os.replace(part, output)
+            size = part.stat().st_size
+            if output:
+                os.replace(part, output)
+            if lease.target_path:
+                try:
+                    await asyncio.to_thread(
+                        replace.apply, cfg.data_dir, store, client, lease, output or part
+                    )
+                except (replace.ReplaceError, OSError, suwayomi.SuwayomiError) as e:
+                    written = " (written to the new entry)" if output else ""
+                    store.fail(lease_token, f"download not replaced{written}: {e}", retry=False)
+                    raise HTTPException(409, f"download not replaced: {e}") from None
         finally:
             part.unlink(missing_ok=True)
-        store.complete(lease_token, output.stat().st_size, x_seconds)
+        store.complete(lease_token, size, x_seconds)
         return Response(status_code=204)
 
     @app.post("/api/worker/leases/{lease_token}/fail", dependencies=[Depends(worker_auth)])
@@ -207,7 +222,7 @@ def create_app(
             low, high = planner.parse_range(new.chapters)
             start_at = planner.parse_start(new.start)
             job_id, plans = planner.create_job(
-                cfg, store, client, new.manga_id, preset, low, high, start_at
+                cfg, store, client, new.manga_id, preset, low, high, start_at, new.output
             )
         except (ValueError, planner.PlanError) as e:
             raise HTTPException(400, str(e)) from None
@@ -225,6 +240,25 @@ def create_app(
         if not store.cancel_job(job_id):
             raise HTTPException(409, "job is not queued or running")
         return Response(status_code=204)
+
+    def finished_job(job_id: int) -> dict:
+        job = store.job(job_id)
+        if job is None or job["kind"] != "job":
+            raise HTTPException(404, "no such job")
+        if job["status"] in ("queued", "running"):
+            raise HTTPException(409, "cancel the job first")
+        return job
+
+    @app.post("/api/jobs/{job_id}/restore")
+    def restore(job_id: int):
+        finished_job(job_id)
+        outcome = replace.restore_job(store, client, job_id)
+        return {"restored": outcome.done, "errors": outcome.errors}
+
+    @app.post("/api/jobs/{job_id}/delete-originals")
+    def delete_originals(job_id: int):
+        finished_job(job_id)
+        return {"deleted": replace.delete_job_originals(store, job_id).done}
 
     @app.get("/api/workers")
     def workers():
