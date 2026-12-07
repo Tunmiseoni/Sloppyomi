@@ -17,6 +17,43 @@ cp config.example.toml config.toml   # then edit the paths
 uv run sloppyomi check
 ```
 
+## Models
+
+Models aren't included. Sloppyomi runs any single-image upscaling model that
+[spandrel](https://github.com/chaiNNer-org/spandrel) can load (`.pth` or
+`.safetensors`), on Apple Silicon (MPS), NVIDIA (CUDA) or the CPU. Put them
+anywhere under `models_dir` from `config.toml`; subfolders are searched, so
+release zips can be unpacked as they are.
+
+The starter presets use models from
+[MangaJaNai](https://github.com/the-database/MangaJaNai):
+
+| Preset | Pages | Model file |
+|---|---|---|
+| Manga 2x | grayscale | `2x_MangaJaNai_1200p_V1_ESRGAN_70k.pth` |
+| Manga 2x, Webtoon 2x | colour | `2x_IllustrationJaNai_V3detail_FDAT_M_unshuffle_40k_fp16.safetensors` |
+
+Manga 2x sends grayscale pages to MangaJaNai and colour pages (covers, colour
+spreads) to IllustrationJaNai, since MangaJaNai turns colour pages grey.
+To download both (about 750 MB):
+
+```sh
+cd /path/to/models_dir
+base=https://github.com/the-database/MangaJaNai/releases/download
+for f in 1.0.0/MangaJaNai_V1_ModelsOnly.zip 3.0.0/IllustrationJaNai_V3detail.zip; do
+  n=$(basename "$f" .zip)
+  curl -fL -o "$n.zip" "$base/$f" && unzip -oq "$n.zip" -d "$n" && rm "$n.zip"
+done
+```
+
+Other models (from [OpenModelDB](https://openmodeldb.info), for example) can
+be chosen per step in the preset editor. The models have their own licenses;
+check them before sharing anything you make with them.
+
+On Apple Silicon, `sloppyomi upscale <image> --model <file> --verify` checks a
+model's output against the CPU first, since some GPU operations silently return
+wrong results on MPS (Sloppyomi patches the one known case, in FDAT models).
+
 ## Usage
 
 ```sh
@@ -56,3 +93,8 @@ loopback.
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
+
+## License
+
+[MIT](LICENSE). The vendored [htmx](https://htmx.org) files are under htmx's
+own license (Zero-Clause BSD).
