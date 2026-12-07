@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_macros.html" import step_list %}
+{% set section = "presets" %}
+{% block title %}Presets – Sloppyomi{% endblock %}
+{% block main %}
+<h1>Presets</h1>
+<p class="lede">A preset is the list of steps every page goes through. Starter presets can't be changed; copy one to make your own. Editing a preset only affects jobs started afterwards.</p>
+<p><a class="button" href="/presets/new">New preset</a></p>
+
+<h2>Your presets</h2>
+{% if saved %}
+<ul class="preset-list">
+  {% for p in saved %}
+  <li>
+    <h3>{{ p.preset.name }}</h3>
+    {{ step_list(p.preset.steps) }}
+    <div class="row">
+      <a class="button quiet" href="/presets/{{ p.id }}">Edit</a>
+      <a class="button quiet" href="/presets/new?copy={{ p.ref|urlencode }}">Copy</a>
+      <form method="post" action="/presets/{{ p.id }}/delete" onsubmit='return confirm({{ ("Delete " ~ p.preset.name ~ "? Processed series stay in Suwayomi.")|tojson }})'>
+        <button class="danger" type="submit">Delete</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">None yet. Copy a starter preset below to make one.</p>
+{% endif %}
+
+<h2>Starter presets</h2>
+<ul class="preset-list">
+  {% for p in starters %}
+  <li>
+    <h3>{{ p.preset.name }}</h3>
+    {{ step_list(p.preset.steps) }}
+    <a class="button quiet" href="/presets/new?copy={{ p.ref|urlencode }}">Copy</a>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

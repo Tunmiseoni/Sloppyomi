@@ -20,18 +20,31 @@ uv run sloppyomi check
 ## Usage
 
 ```sh
+uv run sloppyomi serve                       # web UI on http://127.0.0.1:4568 plus a local worker
+```
+
+In the web UI, pick a series, choose a preset and preview it on a few sample
+pages: the preview shows each page before and after, and estimates the output
+size and run time for the whole series. Start the job from there, now or at a
+set time, and follow it on the Jobs page. Presets are edited under Presets;
+the two starter presets can be copied but not changed.
+
+Each processed series appears in Suwayomi's local source as
+`<Title> [<preset name>]`. Chapters already processed with the same settings
+are skipped.
+
+The same jobs can be managed from the command line while `serve` runs:
+
+```sh
 uv run sloppyomi series                      # library series with downloads, with ids
-uv run sloppyomi serve                       # server on 127.0.0.1:4568 plus a local worker
 uv run sloppyomi job add <id> --preset manga-2x [--chapters 1-10] [--at 01:00]
 uv run sloppyomi job list
 uv run sloppyomi job show <job id>
 uv run sloppyomi job cancel <job id>
 ```
 
-Each processed series appears in Suwayomi's local source as
-`<Title> [<preset name>]`. Chapters already processed with the same settings
-are skipped. `sloppyomi presets` prints the starter presets as JSON; copy one
-to a file and pass its path to `--preset` to customise it.
+`--preset` takes a starter preset key, the name of a preset saved in the UI,
+or a preset JSON file (`sloppyomi presets` prints the starters as JSON).
 
 Workers talk to the server over HTTP only. `sloppyomi worker --server <url>
 --token <token>` runs one elsewhere, but the server currently only listens on

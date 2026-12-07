@@ -1,7 +1,10 @@
-"""Web server: the worker API, and the job API used by the CLI (and the UI later).
+"""Web server: the worker API, the job API used by the CLI, and the web UI.
 
-Worker endpoints need the worker token. Job endpoints have no login yet, so
-the server refuses to listen anywhere but loopback until it does.
+Worker endpoints need the worker token. Job endpoints and the UI have no
+login yet, so the server refuses to listen anywhere but loopback until they
+do. Since any web page the user visits can still send requests to loopback,
+non-worker requests must name a loopback host (against DNS rebinding) and
+changes must not come from another site (against cross-site requests).
 """
 
 import ipaddress
@@ -10,13 +13,14 @@ import secrets
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from sloppyomi import chapters, pipeline, planner, suwayomi
+from sloppyomi import chapters, pipeline, planner, suwayomi, ui
 from sloppyomi.config import Config
 from sloppyomi.jobs import Store
 
@@ -47,21 +51,30 @@ class Failure(BaseModel):
 
 class NewJob(BaseModel):
     manga_id: int
-    preset: str  # starter preset key or a preset file path on the server
+    preset: str  # starter key, saved preset name, or a preset file path on the server
     chapters: str | None = None  # "5" or "1-10"
     start: str | None = None  # "01:00" or an ISO date-time
 
 
-def _zip_folder(stored: chapters.StoredChapter) -> Path:
-    """A chapter folder as a temporary CBZ (pages plus ComicInfo.xml)."""
+def _zip_source(stored: chapters.StoredChapter, page: str | None) -> Path:
+    """A chapter folder (pages plus ComicInfo.xml), or one page, as a temporary CBZ."""
     fd, name = tempfile.mkstemp(suffix=".cbz")
     os.close(fd)
     with zipfile.ZipFile(name, "w", zipfile.ZIP_STORED) as zf:
-        for page in stored.page_names():
-            zf.write(stored.path / page, page)
-        if info := stored.comic_info():
-            zf.writestr(chapters.COMIC_INFO, info)
+        if page is not None:
+            zf.writestr(page, stored.read(page))
+        else:
+            for p in stored.page_names():
+                zf.write(stored.path / p, p)
+            if info := stored.comic_info():
+                zf.writestr(chapters.COMIC_INFO, info)
     return Path(name)
+
+
+def _host_name(host_header: str) -> str:
+    if host_header.startswith("["):
+        return host_header[1 : host_header.find("]")]
+    return host_header.rsplit(":", 1)[0]
 
 
 def _check_output(path: Path, settings_hash: str) -> None:
@@ -83,6 +96,22 @@ def create_app(
     app = FastAPI(title="Sloppyomi")
     client = client or suwayomi.Client(cfg.suwayomi.url)
 
+    @app.middleware("http")
+    async def same_site_only(request: Request, call_next):
+        if request.url.path.startswith("/api/worker/"):
+            return await call_next(request)  # token-protected; may be remote later
+        host = request.headers.get("host", "")
+        if not is_loopback(_host_name(host)):
+            return PlainTextResponse("unexpected Host header", status_code=421)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            site = request.headers.get("sec-fetch-site")
+            origin = request.headers.get("origin")
+            if (site and site not in ("same-origin", "none")) or (
+                origin and urlsplit(origin).netloc != host
+            ):
+                return PlainTextResponse("cross-site request refused", status_code=403)
+        return await call_next(request)
+
     def worker_auth(authorization: str = Header("")) -> None:
         scheme, _, given = authorization.partition(" ")
         if scheme.lower() != "bearer" or not secrets.compare_digest(given, token):
@@ -99,15 +128,15 @@ def create_app(
     @app.post("/api/worker/lease", dependencies=[Depends(worker_auth)])
     def lease(hello: WorkerHello):
         store.worker_seen(hello.name, hello.device, hello.memory_mb)
-        if reason := planner.low_disk(cfg):
-            return Response(status_code=204, headers={"X-Reason": reason})
-        lease = store.lease(hello.name)
+        # Previews are a few pages, so they still run when disk space is low.
+        low = planner.low_disk(cfg)
+        lease = store.lease(hello.name, previews_only=low is not None)
         if lease is None:
-            return Response(status_code=204)
+            return Response(status_code=204, headers={"X-Reason": low} if low else None)
         return {
             "token": lease.token,
             "job_id": lease.job_id,
-            "chapter": lease.chapter_name,
+            "chapter": lease.chapter_name + (f" (page {lease.page})" if lease.page else ""),
             "pages": lease.pages,
             "preset": pipeline.Preset.model_validate_json(lease.preset_json).model_dump(),
             "settings_hash": lease.settings_hash,
@@ -116,10 +145,11 @@ def create_app(
 
     @app.get("/api/worker/leases/{lease_token}/source", dependencies=[Depends(worker_auth)])
     def source(lease_token: str):
-        stored = chapters.StoredChapter(Path(live_lease(lease_token).source_path))
-        if stored.is_cbz:
+        lease = live_lease(lease_token)
+        stored = chapters.StoredChapter(Path(lease.source_path))
+        if stored.is_cbz and lease.page is None:
             return FileResponse(stored.path, media_type="application/vnd.comicbook+zip")
-        path = _zip_folder(stored)
+        path = _zip_source(stored, lease.page)
         return FileResponse(
             path,
             media_type="application/vnd.comicbook+zip",
@@ -163,16 +193,17 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: int):
-        job = next((j for j in store.jobs() if j["id"] == job_id), None)
-        if job is None:
+        job = store.job(job_id)
+        if job is None or job["kind"] != "job":
             raise HTTPException(404, "no such job")
+        job.pop("preset_json")
         job["chapter_list"] = store.job_chapters(job_id)
         return job
 
     @app.post("/api/jobs", status_code=201)
     def new_job(new: NewJob):
         try:
-            preset = pipeline.load_preset(new.preset)
+            preset = planner.resolve_preset(new.preset, store)
             low, high = planner.parse_range(new.chapters)
             start_at = planner.parse_start(new.start)
             job_id, plans = planner.create_job(
@@ -199,4 +230,5 @@ def create_app(
     def workers():
         return store.workers()
 
+    ui.add_routes(app, cfg, store, client)
     return app

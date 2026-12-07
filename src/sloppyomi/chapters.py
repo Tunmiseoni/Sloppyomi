@@ -6,6 +6,7 @@ same path plus `.cbz`. Whether a chapter is downloaded is decided by what is on
 disk, not by Suwayomi's `isDownloaded` flag, which can be stale.
 """
 
+import io
 import re
 import zipfile
 from collections.abc import Iterator
@@ -61,6 +62,24 @@ class StoredChapter:
         else:
             for name in names:
                 yield _page(PurePosixPath(name).stem, self.path / name)
+
+    def read(self, name: str) -> bytes:
+        """One page's file contents. `name` must be one of `page_names()`."""
+        if name not in self.page_names():
+            raise KeyError(name)
+        if self.is_cbz:
+            with zipfile.ZipFile(self.path) as zf:
+                return zf.read(name)
+        return (self.path / name).read_bytes()
+
+    def page(self, name: str) -> Page:
+        return _page(PurePosixPath(name).stem, io.BytesIO(self.read(name)))
+
+    def page_bytes(self, name: str) -> int:
+        if self.is_cbz:
+            with zipfile.ZipFile(self.path) as zf:
+                return zf.getinfo(name).file_size
+        return (self.path / name).stat().st_size
 
     def comic_info(self) -> bytes | None:
         if self.is_cbz:

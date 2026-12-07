@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% set section = "jobs" %}
+{% block title %}{{ job.title }} job – Sloppyomi{% endblock %}
+{% block main %}
+<p class="small"><a href="/jobs">Jobs</a></p>
+<h1>{{ job.title }}</h1>
+<p class="lede">{{ job.preset_name }}. Output appears in Suwayomi's local source as <strong>{{ job.output_dir.rsplit("/", 1)[-1] }}</strong>.</p>
+{% if low_disk %}<div class="notice wait">Jobs are paused because of {{ low_disk }}.</div>{% endif %}
+<div hx-ext="sse" sse-connect="/jobs/{{ job.id }}/events" sse-swap="update">
+{% include "_job.html" %}
+</div>
+{% if job.status in ("queued", "running") %}
+<form method="post" action="/jobs/{{ job.id }}/cancel" class="actions" onsubmit="return confirm('Cancel this job? Finished chapters are kept.')">
+  <button class="danger" type="submit">Cancel job</button>
+</form>
+{% endif %}
+{% endblock %}

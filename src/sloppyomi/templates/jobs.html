@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% set section = "jobs" %}
+{% block title %}Jobs – Sloppyomi{% endblock %}
+{% block main %}
+<h1>Jobs</h1>
+<p class="lede">Chapters are processed one at a time, oldest job first. Solid bars are finished pages; dotted ones are pages done in chapters still running.</p>
+{% if low_disk %}<div class="notice wait">Jobs are paused because of {{ low_disk }}. Free some space and they carry on.</div>{% endif %}
+<div hx-ext="sse" sse-connect="/jobs/events" sse-swap="update">
+{% include "_jobs.html" %}
+</div>
+{% endblock %}

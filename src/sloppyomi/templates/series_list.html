@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% set section = "series" %}
+{% block title %}Series – Sloppyomi{% endblock %}
+{% block main %}
+<h1>Series</h1>
+<p class="lede">Library series with downloaded chapters. Open one to preview a preset on a few of its pages, then process it.</p>
+{% if error %}
+<div class="notice">Suwayomi didn't answer: {{ error }}. Check that it is running and that <code>suwayomi.url</code> in config.toml points at it.</div>
+{% endif %}
+{% if rows %}
+<ul class="shelf">
+  {% for r in rows %}{% set m = r.manga %}{% set job = latest.get(m.id) %}
+  <li><a href="/series/{{ m.id }}">
+    <img src="/series/{{ m.id }}/cover" alt="" loading="lazy" onerror="this.removeAttribute('src')">
+    <span class="title">{{ m.title }}</span>
+    <span class="meta">{{ r.chapters }} chapter{{ "s" if r.chapters != 1 }} downloaded{% if job %}<br>Last job: {{ job.status }}{% endif %}</span>
+  </a></li>
+  {% endfor %}
+</ul>
+<p class="muted small">{{ rows|length }} of {{ library_size }} library series have downloads.</p>
+{% elif not error %}
+<p>Nothing is downloaded yet. Download some chapters in Suwayomi, then reload this page.</p>
+{% endif %}
+{% endblock %}

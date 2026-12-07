@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import bar, job_status %}
+{% set section = "series" %}
+{% block title %}{{ manga.title }} – Sloppyomi{% endblock %}
+{% block main %}
+<div class="series-head">
+  <img src="/series/{{ manga.id }}/cover" alt="" onerror="this.removeAttribute('src')">
+  <div>
+    <h1>{{ manga.title }}</h1>
+    <p class="muted">{{ on_disk|length }} chapter{{ "s" if on_disk|length != 1 }} downloaded, from {{ manga.source_dir }}.
+      {% if flagged != on_disk|length %}Suwayomi marks {{ flagged }} as downloaded; the others were found on disk under their old names.{% endif %}</p>
+  </div>
+</div>
+
+{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+{% if low_disk %}<div class="notice wait">Jobs are paused because of {{ low_disk }}. Previews still run.</div>{% endif %}
+
+{% if not on_disk %}
+<p>No chapters of this series are on disk. Download some in Suwayomi first.</p>
+{% else %}
+<form method="post" action="/series/{{ manga.id }}/preview">
+  <div class="row">
+    <label>Preset
+      <select name="preset">
+        {% for ref, label in presets %}<option value="{{ ref }}" {% if ref == preset_ref %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <a href="/presets">Edit presets</a>
+  </div>
+
+  <h2>Sample pages</h2>
+  <p class="muted">The preview runs the preset on these pages so you can compare before and after, and estimates the size and time of a full run. Pick another chapter or page number to swap one.</p>
+  <div class="samples">
+    {% for s in samples %}{% include "_sample.html" %}{% endfor %}
+  </div>
+  <div class="actions"><button type="submit">Preview these pages</button></div>
+
+  <h2>Process without a preview</h2>
+  <p class="muted">Chapters already processed with the same settings are skipped. {{ free_bytes|bytes }} free on disk.</p>
+  <div class="row">
+    <label>Chapters<input name="chapters" placeholder="All, or e.g. 1-10" value="{{ form.chapters or '' }}"></label>
+    <label>Start at<input name="start" placeholder="Now, or e.g. 01:00" value="{{ form.start or '' }}"></label>
+    <button class="quiet" type="submit" formaction="/series/{{ manga.id }}/jobs">Start job</button>
+  </div>
+</form>
+{% endif %}
+
+{% if jobs %}
+<h2>Recent jobs</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Job</th><th>Preset</th><th>Status</th><th>Progress</th></tr></thead>
+  <tbody>
+  {% for job in jobs %}
+  <tr>
+    <td><a href="/jobs/{{ job.id }}">#{{ job.id }}</a></td>
+    <td>{{ job.preset_name }}</td>
+    <td>{{ job_status(job, now) }}</td>
+    <td>{{ bar(job.pages.done, job.pages.active, job.pages.total) }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

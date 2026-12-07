@@ -271,13 +271,21 @@ def cmd_serve(args: argparse.Namespace) -> int:
         return 1
 
     app = web.create_app(cfg, _store(cfg), config.worker_token(cfg))
+    print(f"web UI at {cfg.server.url}")
     stop = threading.Event()
     supervisor = None
     if cfg.server.local_worker and not args.no_worker:
         supervisor = threading.Thread(target=_supervise_worker, args=(args, stop), daemon=True)
         supervisor.start()
     try:
-        uvicorn.run(app, host=cfg.server.host, port=cfg.server.port, log_level="warning")
+        # Live pages hold event streams open; don't wait on them at shutdown.
+        uvicorn.run(
+            app,
+            host=cfg.server.host,
+            port=cfg.server.port,
+            log_level="warning",
+            timeout_graceful_shutdown=3,
+        )
     finally:
         stop.set()
         if supervisor:
@@ -462,7 +470,9 @@ def build_parser() -> argparse.ArgumentParser:
     job_sub = job.add_subparsers(dest="job_command", required=True)
     add = job_sub.add_parser("add", help="queue a preset over a series")
     add.add_argument("manga_id", type=int)
-    add.add_argument("--preset", required=True)
+    add.add_argument(
+        "--preset", required=True, help="starter preset key, saved preset name, or JSON file"
+    )
     add.add_argument("--chapters", help="chapter number or range (default: all downloaded)")
     add.add_argument("--at", help="start time: HH:MM (next occurrence) or ISO date-time")
     job_sub.add_parser("list", help="list jobs")
