@@ -9,18 +9,15 @@ chapter never appears.
 import hashlib
 import json
 import os
-import re
 import tempfile
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from sloppyomi.steps import AnyStep, Encode, Page, Upscaler, encode, is_grayscale, run_step
-
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
+from sloppyomi.chapters import natural_key
+from sloppyomi.steps import AnyStep, Encode, Page, Upscaler, encode, run_step
 
 # Starter preset models, from github.com/the-database/MangaJaNai releases.
 MANGAJANAI_2X = "2x_MangaJaNai_1200p_V1_ESRGAN_70k.pth"
@@ -96,22 +93,6 @@ def load_preset(name_or_path: str) -> Preset:
     return Preset.model_validate_json(path.read_text())
 
 
-def _natural_key(name: str) -> list:
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
-
-
-def folder_pages(folder: Path) -> list[Path]:
-    """Image files in a chapter folder, in reading order."""
-    files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
-    return sorted(files, key=lambda p: _natural_key(p.name))
-
-
-def load_page(path: Path) -> Page:
-    image = Image.open(path)
-    image.load()
-    return Page(name=path.stem, image=image, grayscale=is_grayscale(image))
-
-
 def run_pages(
     preset: Preset, pages: Iterable[Page], upscaler: Upscaler
 ) -> Iterator[tuple[Page, list]]:
@@ -125,21 +106,24 @@ def run_pages(
 
 def run_chapter(
     preset: Preset,
-    pages: Iterable[Path],
+    pages: Iterable[Page],
     output: Path,
     upscaler: Upscaler,
     work_dir: Path | None = None,
+    extra_files: dict[str, bytes] | None = None,
     on_page: Callable[[int, Page], None] | None = None,
 ) -> Path:
-    """Process a chapter's pages into `output` (a .cbz), atomically."""
+    """Process a chapter's pages into `output` (a .cbz), atomically.
+
+    `extra_files` (e.g. ComicInfo.xml) are added to the CBZ unchanged.
+    """
     output.parent.mkdir(parents=True, exist_ok=True)
     if work_dir:
         work_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work_dir, prefix="chapter-") as tmp:
         tmp_dir = Path(tmp)
         names: set[str] = set()
-        loaded = (load_page(p) for p in pages)
-        for i, (page, files) in enumerate(run_pages(preset, loaded, upscaler)):
+        for i, (page, files) in enumerate(run_pages(preset, pages, upscaler)):
             for f in files:
                 if f.name in names:
                     raise ValueError(f"two pages would both be written as {f.name}")
@@ -151,7 +135,9 @@ def run_chapter(
         part = output.with_name(output.name + ".part")
         with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as zf:
             # Images are already compressed; storing keeps the CBZ fast to read.
-            for name in sorted(names, key=_natural_key):
+            for name in sorted(names, key=natural_key):
                 zf.write(tmp_dir / name, name)
+            for name, data in (extra_files or {}).items():
+                zf.writestr(name, data)
         os.replace(part, output)
     return output

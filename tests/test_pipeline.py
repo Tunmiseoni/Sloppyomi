@@ -7,6 +7,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from sloppyomi import pipeline
+from sloppyomi.chapters import StoredChapter
 from sloppyomi.steps import Encode, Page, Resize, Upscale, encode, is_grayscale
 
 
@@ -176,7 +177,7 @@ def make_chapter(folder, n=3):
 
 def test_folder_pages_natural_order(tmp_path):
     chapter = make_chapter(tmp_path / "ch", n=11)
-    assert [p.stem for p in pipeline.folder_pages(chapter)] == [str(i) for i in range(1, 12)]
+    assert [p.name for p in StoredChapter(chapter).pages()] == [str(i) for i in range(1, 12)]
 
 
 def test_run_chapter_writes_cbz(tmp_path):
@@ -185,7 +186,7 @@ def test_run_chapter_writes_cbz(tmp_path):
     seen = []
     pipeline.run_chapter(
         ROUTED,
-        pipeline.folder_pages(chapter),
+        StoredChapter(chapter).pages(),
         out,
         FakeUpscaler(),
         on_page=lambda i, p: seen.append(i),
@@ -208,7 +209,7 @@ def test_failed_chapter_leaves_no_output(tmp_path):
     out = tmp_path / "ch.cbz"
     with pytest.raises(RuntimeError):
         pipeline.run_chapter(
-            ROUTED, pipeline.folder_pages(chapter), out, Broken(), work_dir=tmp_path / "w"
+            ROUTED, StoredChapter(chapter).pages(), out, Broken(), work_dir=tmp_path / "w"
         )
     assert not out.exists()
     assert list((tmp_path / "w").iterdir()) == []
@@ -221,5 +222,5 @@ def test_name_clash_is_an_error(tmp_path):
     gray().save(chapter / "1.png")
     with pytest.raises(ValueError, match="both"):
         pipeline.run_chapter(
-            ROUTED, pipeline.folder_pages(chapter), tmp_path / "c.cbz", FakeUpscaler()
+            ROUTED, StoredChapter(chapter).pages(), tmp_path / "c.cbz", FakeUpscaler()
         )
