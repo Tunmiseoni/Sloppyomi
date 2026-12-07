@@ -3,6 +3,7 @@ import random
 import sqlite3
 import zipfile
 
+import numpy as np
 from PIL import Image
 
 from sloppyomi import planner, ui
@@ -189,6 +190,24 @@ def test_pick_samples_prefers_a_colour_page(tmp_path):
     assert len(picks) == 3 and len(set(picks)) == 3
     assert picks[0] == (folders[0], "3.png")
     assert all(s.page(name).grayscale for s, name in picks[1:])
+
+
+def test_pick_samples_skips_blank_pages(tmp_path):
+    """Random picks avoid pages far smaller than their chapter's typical page."""
+    rng = np.random.default_rng(0)
+    folder = tmp_path / "c"
+    folder.mkdir()
+    for p in range(1, 11):
+        if p in (1, 2, 3, 4):  # blank (credits, filler): tiny files
+            Image.new("L", (64, 64), 255).save(folder / f"{p:02d}.png")
+        else:  # drawn pages: noise compresses poorly, so the files are large
+            Image.fromarray(rng.integers(0, 256, (64, 64), dtype=np.uint8)).save(
+                folder / f"{p:02d}.png"
+            )
+    stored = StoredChapter(folder)
+    for seed in range(20):
+        picks = planner.pick_samples([stored], rng=random.Random(seed))
+        assert {name for _, name in picks}.isdisjoint({"01.png", "02.png", "03.png", "04.png"})
 
 
 # --- preset editor ---
