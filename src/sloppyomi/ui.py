@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
-from sloppyomi import chapters, pipeline, planner, suwayomi
+from sloppyomi import chapters, pipeline, planner, replace, suwayomi
 from sloppyomi.config import Config
 from sloppyomi.jobs import Store
 from sloppyomi.steps import Encode, Resize, Upscale
@@ -282,15 +282,15 @@ def _see_other(url: str) -> RedirectResponse:
 
 
 class _SeriesCache:
-    def __init__(self, cfg: Config, client: suwayomi.Client):
-        self.cfg, self.client = cfg, client
+    def __init__(self, cfg: Config, store: Store, client: suwayomi.Client):
+        self.cfg, self.store, self.client = cfg, store, client
         self._items: dict[int, tuple[float, tuple]] = {}
 
     def get(self, manga_id: int, fresh: bool = False):
         hit = self._items.get(manga_id)
         if hit and not fresh and time.monotonic() - hit[0] < SERIES_CACHE_SECONDS:
             return hit[1]
-        value = planner.series_on_disk(self.cfg, self.client, manga_id)
+        value = planner.series_on_disk(self.cfg, self.store, self.client, manga_id)
         self._items[manga_id] = (time.monotonic(), value)
         return value
 
@@ -317,7 +317,7 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
         },
     )
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-    series_cache = _SeriesCache(cfg, client)
+    series_cache = _SeriesCache(cfg, store, client)
 
     def render(request: Request, name: str, status_code: int = 200, **context):
         return templates.TemplateResponse(request, name, context, status_code=status_code)
@@ -441,6 +441,7 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
             manga=manga,
             on_disk=on_disk,
             flagged=sum(c.is_downloaded for c in chapter_list),
+            replaced=len(store.replacements(manga_id=manga_id)),
             samples=samples,
             presets=preset_options(),
             preset_ref=preset_ref,
@@ -512,7 +513,16 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
             low, high = planner.parse_range(str(form.get("chapters", "")).strip() or None)
             start_at = planner.parse_start(str(form.get("start", "")).strip() or None)
             job_id, _ = await asyncio.to_thread(
-                planner.create_job, cfg, store, client, manga_id, preset, low, high, start_at
+                planner.create_job,
+                cfg,
+                store,
+                client,
+                manga_id,
+                preset,
+                low,
+                high,
+                start_at,
+                str(form.get("output", "entry")),
             )
         except (ValueError, planner.PlanError, suwayomi.SuwayomiError) as e:
             picked = picked_samples(form)
@@ -596,6 +606,7 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
                 low,
                 high,
                 start_at,
+                str(form.get("output", "entry")),
             )
         except (ValueError, planner.PlanError, suwayomi.SuwayomiError) as e:
             return render(
@@ -627,9 +638,19 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
             raise HTTPException(404, "no such job")
         return {"job": job, "rows": store.job_chapters(job_id), "now": time.time()}
 
+    def job_page_response(request: Request, job_id: int, message: str | None = None):
+        return render(
+            request,
+            "job.html",
+            low_disk=planner.low_disk(cfg),
+            replaced=store.replacements(job_id=job_id),
+            message=message,
+            **job_context(job_id),
+        )
+
     @app.get("/jobs/{job_id}", response_class=HTMLResponse, include_in_schema=False)
     def job_page(request: Request, job_id: int):
-        return render(request, "job.html", low_disk=planner.low_disk(cfg), **job_context(job_id))
+        return job_page_response(request, job_id)
 
     @app.get("/jobs/{job_id}/events", include_in_schema=False)
     def job_events(request: Request, job_id: int):
@@ -641,6 +662,29 @@ def add_routes(app: FastAPI, cfg: Config, store: Store, client: suwayomi.Client)
         form = await request.form()
         store.cancel_job(job_id)
         return _see_other(_safe_next(form.get("next"), f"/jobs/{job_id}"))
+
+    def finished(job_id: int) -> None:
+        if job_context(job_id)["job"]["status"] in ("queued", "running"):
+            raise HTTPException(409, "cancel the job first")
+
+    @app.post("/jobs/{job_id}/restore", response_class=HTMLResponse, include_in_schema=False)
+    async def restore_job(request: Request, job_id: int):
+        finished(job_id)
+        outcome = await asyncio.to_thread(replace.restore_job, store, client, job_id)
+        message = f"Restored the originals of {outcome.done} chapter(s)."
+        if outcome.errors:
+            message += " Not restored: " + "; ".join(outcome.errors)
+        return job_page_response(request, job_id, message)
+
+    @app.post(
+        "/jobs/{job_id}/delete-originals", response_class=HTMLResponse, include_in_schema=False
+    )
+    async def delete_originals(request: Request, job_id: int):
+        finished(job_id)
+        outcome = await asyncio.to_thread(replace.delete_job_originals, store, job_id)
+        return job_page_response(
+            request, job_id, f"Deleted the kept originals of {outcome.done} chapter(s)."
+        )
 
     # --- presets ---
 

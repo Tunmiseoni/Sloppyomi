@@ -147,3 +147,20 @@ class Client:
     def thumbnail(self, manga_id: int) -> tuple[bytes, str]:
         """The series cover as (bytes, media type)."""
         return self._request(f"/api/v1/manga/{manga_id}/thumbnail")
+
+    def downloading(self) -> set[int]:
+        """Ids of chapters in Suwayomi's download queue."""
+        data = self.query("{ downloadStatus { queue { chapter { id } } } }")
+        return {d["chapter"]["id"] for d in data["downloadStatus"]["queue"]}
+
+    def fetch_chapter_pages(self, chapter_id: int) -> int:
+        """Make Suwayomi re-read a chapter (from disk, if downloaded); returns its page count.
+
+        This is what the reader calls when a chapter is opened. For a chapter
+        on disk, it re-marks it downloaded and takes the page count from the files.
+        """
+        data = self.query(
+            "mutation($id: Int!) { fetchChapterPages(input: {chapterId: $id}) { pages } }",
+            {"id": chapter_id},
+        )
+        return len(data["fetchChapterPages"]["pages"])

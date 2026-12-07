@@ -3,7 +3,8 @@
 Scheduled processing jobs (starting with AI upscaling) for manga downloaded by
 [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server). Runs as a sidecar next
 to the Suwayomi server; processed series are written into Suwayomi's local
-source as separate entries, so originals are never touched.
+source as separate entries, or replace the downloaded chapters in place, with
+the originals kept so they can be restored.
 
 Early development.
 
@@ -70,14 +71,27 @@ Each processed series appears in Suwayomi's local source as
 `<Title> [<preset name>]`. Chapters already processed with the same settings
 are skipped.
 
+Instead (or as well), a job can **replace the downloads in place** ("Write to"
+in the UI, `--output replace` or `both` on the command line). The processed
+pages then show up in the series you already read, keeping its reading
+progress, tracking and updates. Before a chapter is replaced, its original is
+copied to `data_dir/originals/`, and the job page can restore the originals or
+delete them to free the space. Chapters Suwayomi is downloading are left
+alone, and later jobs always read the kept originals, so pages are never
+processed twice. A replaced chapter holds only its pages (renumbered `001`,
+`002`, ... in reading order) and `ComicInfo.xml`, since Suwayomi counts every
+file in a chapter folder as a page.
+
 The same jobs can be managed from the command line while `serve` runs:
 
 ```sh
 uv run sloppyomi series                      # library series with downloads, with ids
-uv run sloppyomi job add <id> --preset manga-2x [--chapters 1-10] [--at 01:00]
+uv run sloppyomi job add <id> --preset manga-2x [--chapters 1-10] [--at 01:00] [--output replace]
 uv run sloppyomi job list
 uv run sloppyomi job show <job id>
 uv run sloppyomi job cancel <job id>
+uv run sloppyomi job restore <job id>            # put back the originals a job replaced
+uv run sloppyomi job delete-originals <job id>   # or delete them once you're happy
 ```
 
 `--preset` takes a starter preset key, the name of a preset saved in the UI,

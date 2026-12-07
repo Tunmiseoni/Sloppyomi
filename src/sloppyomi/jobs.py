@@ -12,6 +12,11 @@ result is refused because its token no longer matches.
 A preview is stored as a job of kind 'preview' whose rows are single pages
 (`page` names the page inside the chapter). Workers lease preview pages
 before any chapter, and otherwise treat them as one-page chapters.
+
+A job's `output_mode` says where results go: a new local-source entry
+('entry'), the chapter's own download ('replace', see replace.py), or both.
+Chapters replaced in place are recorded in `replacements`, one row per
+chapter, with where its original is kept.
 """
 
 import json
@@ -37,6 +42,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     output_dir TEXT NOT NULL,
     status TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'job',
+    output_mode TEXT NOT NULL DEFAULT 'entry',
     info_json TEXT,
     start_at REAL,
     created_at REAL NOT NULL,
@@ -53,6 +59,8 @@ CREATE TABLE IF NOT EXISTS job_chapters (
     source_path TEXT NOT NULL,
     page TEXT,
     output_path TEXT NOT NULL,
+    target_path TEXT,
+    target_fingerprint TEXT,
     pages INTEGER NOT NULL,
     source_bytes INTEGER NOT NULL,
     status TEXT NOT NULL,
@@ -78,6 +86,18 @@ CREATE TABLE IF NOT EXISTS presets (
     preset_json TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS replacements (
+    chapter_id INTEGER PRIMARY KEY,
+    manga_id INTEGER NOT NULL,
+    job_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    backup_path TEXT,
+    backup_bytes INTEGER NOT NULL,
+    settings_hash TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    replaced_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS model_hashes (
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -88,8 +108,12 @@ CREATE TABLE IF NOT EXISTS model_hashes (
 
 # Columns added after the first release, for databases created before them.
 _MIGRATIONS = {
-    "jobs": {"kind": "TEXT NOT NULL DEFAULT 'job'", "info_json": "TEXT"},
-    "job_chapters": {"page": "TEXT"},
+    "jobs": {
+        "kind": "TEXT NOT NULL DEFAULT 'job'",
+        "info_json": "TEXT",
+        "output_mode": "TEXT NOT NULL DEFAULT 'entry'",
+    },
+    "job_chapters": {"page": "TEXT", "target_path": "TEXT", "target_fingerprint": "TEXT"},
 }
 
 
@@ -104,6 +128,9 @@ class ChapterPlan:
     source_bytes: int
     skip: bool = False
     page: str | None = None  # a single page (previews)
+    # The download to replace, and its fingerprint when planned (replace.py).
+    target_path: str | None = None
+    target_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +146,26 @@ class Lease:
     settings_hash: str
     models: dict[str, str]  # model file name -> sha256
     page: str | None = None  # set for a preview page: only this page is processed
+    manga_id: int = 0
+    chapter_id: int = 0
+    target_path: str | None = None  # set when replacing the download in place
+    target_fingerprint: str | None = None
+
+
+@dataclass(frozen=True)
+class Replacement:
+    """A chapter whose download holds Sloppyomi's pages."""
+
+    chapter_id: int
+    manga_id: int
+    job_id: int
+    name: str
+    target_path: str
+    backup_path: str | None  # None once the original was deleted
+    backup_bytes: int
+    settings_hash: str
+    fingerprint: str  # of the pages written (replace.fingerprint)
+    replaced_at: float
 
 
 class Store:
@@ -155,13 +202,14 @@ class Store:
         start_at: float | None = None,
         kind: str = "job",
         info: dict | None = None,
+        output_mode: str = "entry",
     ) -> int:
         now = self.clock()
         with self._tx() as db:
             job_id = db.execute(
                 """INSERT INTO jobs (manga_id, title, preset_json, settings_hash, models_json,
-                       output_dir, status, kind, info_json, start_at, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+                       output_dir, status, kind, output_mode, info_json, start_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
                 (
                     manga_id,
                     title,
@@ -170,6 +218,7 @@ class Store:
                     json.dumps(models),
                     output_dir,
                     kind,
+                    output_mode,
                     json.dumps(info) if info is not None else None,
                     start_at,
                     now,
@@ -177,8 +226,9 @@ class Store:
             ).lastrowid
             db.executemany(
                 """INSERT INTO job_chapters (job_id, position, chapter_id, name, number,
-                       source_path, page, output_path, pages, source_bytes, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       source_path, page, output_path, target_path, target_fingerprint,
+                       pages, source_bytes, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         job_id,
@@ -189,6 +239,8 @@ class Store:
                         c.source_path,
                         c.page,
                         c.output_path,
+                        c.target_path,
+                        c.target_fingerprint,
                         c.pages,
                         c.source_bytes,
                         "skipped" if c.skip else "pending",
@@ -484,6 +536,60 @@ class Store:
         with self._tx() as db:
             return db.execute("DELETE FROM presets WHERE id = ?", (preset_id,)).rowcount > 0
 
+    # --- chapters replaced in place ---
+
+    def replacement(self, chapter_id: int) -> Replacement | None:
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT * FROM replacements WHERE chapter_id = ?", (chapter_id,)
+            ).fetchone()
+        return Replacement(**dict(row)) if row else None
+
+    def replacements(
+        self, job_id: int | None = None, manga_id: int | None = None
+    ) -> list[Replacement]:
+        """Replaced chapters, of one job (the last to replace them) or one series."""
+        with self._tx() as db:
+            rows = db.execute(
+                """SELECT * FROM replacements
+                   WHERE (? IS NULL OR job_id = ?) AND (? IS NULL OR manga_id = ?)
+                   ORDER BY replaced_at""",
+                (job_id, job_id, manga_id, manga_id),
+            ).fetchall()
+        return [Replacement(**dict(r)) for r in rows]
+
+    def save_replacement(self, r: Replacement) -> None:
+        with self._tx() as db:
+            db.execute(
+                """INSERT OR REPLACE INTO replacements (chapter_id, manga_id, job_id, name,
+                       target_path, backup_path, backup_bytes, settings_hash, fingerprint,
+                       replaced_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    r.chapter_id,
+                    r.manga_id,
+                    r.job_id,
+                    r.name,
+                    r.target_path,
+                    r.backup_path,
+                    r.backup_bytes,
+                    r.settings_hash,
+                    r.fingerprint,
+                    r.replaced_at,
+                ),
+            )
+
+    def delete_replacement(self, chapter_id: int) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM replacements WHERE chapter_id = ?", (chapter_id,))
+
+    def forget_backup(self, chapter_id: int) -> None:
+        with self._tx() as db:
+            db.execute(
+                "UPDATE replacements SET backup_path = NULL, backup_bytes = 0 WHERE chapter_id = ?",
+                (chapter_id,),
+            )
+
     # --- workers and models ---
 
     def worker_seen(self, name: str, device: str, memory_mb: int | None) -> None:
@@ -517,8 +623,9 @@ class Store:
             )
 
 
-_LEASE_COLUMNS = """c.id AS chapter_row, c.name, c.source_path, c.page, c.output_path, c.pages,
-       j.id AS job_id, j.preset_json, j.settings_hash, j.models_json"""
+_LEASE_COLUMNS = """c.id AS chapter_row, c.chapter_id, c.name, c.source_path, c.page,
+       c.output_path, c.target_path, c.target_fingerprint, c.pages,
+       j.id AS job_id, j.manga_id, j.preset_json, j.settings_hash, j.models_json"""
 
 
 def _lease(token: str, row) -> Lease:
@@ -534,6 +641,10 @@ def _lease(token: str, row) -> Lease:
         settings_hash=row["settings_hash"],
         models=json.loads(row["models_json"]),
         page=row["page"],
+        manga_id=row["manga_id"],
+        chapter_id=row["chapter_id"],
+        target_path=row["target_path"],
+        target_fingerprint=row["target_fingerprint"],
     )
 
 

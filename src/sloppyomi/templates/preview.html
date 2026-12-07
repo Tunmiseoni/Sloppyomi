@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import output_select %}
 {% set section = "series" %}
 {% block title %}Preview of {{ job.title }} – Sloppyomi{% endblock %}
 {% block main %}
@@ -15,12 +16,14 @@
 <h2>Process the series with {{ preset.name }}</h2>
 <form method="post" action="/previews/{{ job.id }}/start">
   <div class="row">
+    {{ output_select((form or {}).output) }}
     <label>Chapters<input name="chapters" data-estimate-range placeholder="All, or e.g. 1-10" value="{{ (form or {}).chapters or '' }}"></label>
     <label>Start at<input name="start" placeholder="Now, or e.g. 01:00" value="{{ (form or {}).start or '' }}"></label>
     <button type="submit">Start job</button>
   </div>
 </form>
 <p id="range-estimate" class="muted small" aria-live="polite"></p>
+<p class="muted small">Writing to the downloads replaces the pages Suwayomi shows for those chapters, keeping reading progress and tracking. The originals are kept and can be restored from the job page.</p>
 <p class="small">Not right? <a href="/series/{{ job.manga_id }}">Try another preset or other pages</a>, or <a href="/presets">edit presets</a>.</p>
 
 {% if active %}

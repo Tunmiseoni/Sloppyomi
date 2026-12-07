@@ -4,7 +4,11 @@
 {% block main %}
 <p class="small"><a href="/jobs">Jobs</a></p>
 <h1>{{ job.title }}</h1>
-<p class="lede">{{ job.preset_name }}. Output appears in Suwayomi's local source as <strong>{{ job.output_dir.rsplit("/", 1)[-1] }}</strong>.</p>
+<p class="lede">{{ job.preset_name }}.
+{%- if job.output_mode == "replace" %} Processed pages replace the chapters' downloads; the originals are kept.
+{%- else %} Output appears in Suwayomi's local source as <strong>{{ job.output_dir.rsplit("/", 1)[-1] }}</strong>{% if job.output_mode == "both" %}, and replaces the chapters' downloads (the originals are kept){% endif %}.
+{%- endif %}</p>
+{% if message %}<div class="notice wait">{{ message }}</div>{% endif %}
 {% if low_disk %}<div class="notice wait">Jobs are paused because of {{ low_disk }}.</div>{% endif %}
 <div hx-ext="sse" sse-connect="/jobs/{{ job.id }}/events" sse-swap="update">
 {% include "_job.html" %}
@@ -13,5 +17,23 @@
 <form method="post" action="/jobs/{{ job.id }}/cancel" class="actions" onsubmit="return confirm('Cancel this job? Finished chapters are kept.')">
   <button class="danger" type="submit">Cancel job</button>
 </form>
+{% endif %}
+
+{% if replaced %}
+<h2>Replaced downloads</h2>
+{% set kept = replaced|selectattr("backup_path")|list %}
+<p>This job last replaced {{ replaced|length }} chapter download{{ "s" if replaced|length != 1 }} in place.
+{% if kept %}The originals of {{ kept|length }} are kept in Sloppyomi's data folder ({{ kept|sum(attribute="backup_bytes")|bytes }}).{% endif %}
+{% if kept|length != replaced|length %}The originals of {{ replaced|length - kept|length }} were deleted.{% endif %}</p>
+{% if kept and job.status not in ("queued", "running") %}
+<div class="row">
+  <form method="post" action="/jobs/{{ job.id }}/restore" onsubmit="return confirm('Put the original pages back in place of the processed ones?')">
+    <button class="quiet" type="submit">Restore originals</button>
+  </form>
+  <form method="post" action="/jobs/{{ job.id }}/delete-originals" onsubmit="return confirm('Delete the kept originals? The processed pages stay, and these chapters can no longer be restored or processed again.')">
+    <button class="danger" type="submit">Delete originals</button>
+  </form>
+</div>
+{% endif %}
 {% endif %}
 {% endblock %}

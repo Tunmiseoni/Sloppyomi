@@ -39,3 +39,13 @@
   {%- endfor %}
 </ol>
 {%- endmacro %}
+
+{% macro output_select(value) -%}
+<label>Write to
+  <select name="output">
+    <option value="entry" {% if value in (none, "", "entry") %}selected{% endif %}>A new local-source entry</option>
+    <option value="replace" {% if value == "replace" %}selected{% endif %}>The downloads (originals kept)</option>
+    <option value="both" {% if value == "both" %}selected{% endif %}>Both</option>
+  </select>
+</label>
+{%- endmacro %}

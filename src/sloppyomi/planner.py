@@ -9,13 +9,17 @@ import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
-from sloppyomi import chapters, local, pipeline, suwayomi, upscale
+from sloppyomi import chapters, local, pipeline, replace, suwayomi, upscale
 from sloppyomi.config import Config
 from sloppyomi.jobs import ChapterPlan, Store
 
 # Output/input size ratio assumed until a preset has finished a few chapters
 # (2x WebP q90 measured ~3.7x on 800x1000 JPEG pages).
 DEFAULT_OUTPUT_RATIO = 4.0
+
+# Where a job's results go: a new local-source entry, the chapters' own
+# downloads (originals backed up; see replace.py), or both.
+OUTPUT_MODES = ("entry", "replace", "both")
 
 
 class PlanError(Exception):
@@ -120,14 +124,27 @@ def create_job(
     low: float = float("-inf"),
     high: float = float("inf"),
     start_at: float | None = None,
+    output_mode: str = "entry",
 ) -> tuple[int, list[ChapterPlan]]:
-    """Plan and queue a job. Writes the series' metadata and cover straight away."""
+    """Plan and queue a job. Writes the entry's metadata and cover straight away.
+
+    Chapters are always read from their original pages, so a chapter already
+    replaced in place is processed from its backup, never processed twice.
+    """
+    if output_mode not in OUTPUT_MODES:
+        raise PlanError(f"output must be one of {', '.join(OUTPUT_MODES)}")
+    to_entry, in_place = output_mode != "replace", output_mode != "entry"
     manga = client.manga(manga_id)
     chapter_list = client.chapters(manga_id)
     on_disk = chapters.downloaded(cfg.suwayomi.downloads_dir, manga, chapter_list)
-    selected = [s for s in on_disk if low <= s.chapter.number <= high]
+    selected = [
+        d for d in replace.originals(store, on_disk) if low <= d.stored.chapter.number <= high
+    ]
     if not selected:
         raise PlanError(f"{manga.title}: no downloaded chapters in that range")
+    if in_place and (busy := client.downloading() & {d.stored.chapter.id for d in selected}):
+        names = [d.stored.chapter.name for d in selected if d.stored.chapter.id in busy]
+        raise PlanError(f"Suwayomi is downloading {', '.join(names)}; try again when it is done")
 
     settings_hash = preset.settings_hash()
     models = model_hashes(preset, cfg.models_dir, store)
@@ -135,43 +152,54 @@ def create_job(
     names = local.chapter_file_names(chapter_list)
 
     plans = []
-    for stored in selected:
+    for d in selected:
+        stored = d.stored
         output = folder / names[stored.chapter.id]
-        done = output.is_file() and pipeline.output_settings_hash(output) == settings_hash
+        entry_done = not to_entry or (
+            output.is_file() and pipeline.output_settings_hash(output) == settings_hash
+        )
+        replace_done = not in_place or d.replaced_with == settings_hash
         plans.append(
             ChapterPlan(
                 chapter_id=stored.chapter.id,
                 name=stored.chapter.name,
                 number=stored.chapter.number,
                 source_path=str(stored.path),
-                output_path=str(output),
+                output_path=str(output) if to_entry else "",
                 pages=len(stored.page_names()),
                 source_bytes=stored.size_bytes(),
-                skip=done,
+                skip=entry_done and replace_done,
+                target_path=str(d.path) if in_place else None,
+                target_fingerprint=replace.fingerprint(d.path) if in_place else None,
             )
         )
 
+    # Replacing writes about as much as a new entry: the processed pages, plus
+    # a backup the size of the download it replaces.
     todo = sum(p.source_bytes for p in plans if not p.skip)
     ratio = store.output_ratio(settings_hash) or DEFAULT_OUTPUT_RATIO
-    space = check_space(cfg, store, todo, ratio)
+    space = check_space(cfg, store, todo, ratio * (2 if output_mode == "both" else 1))
     if not space.ok:
         raise PlanError(f"not enough disk space: {space}")
 
-    try:
-        cover = client.thumbnail(manga.id)
-    except suwayomi.SuwayomiError:
-        cover = None
-    local.write_series(cfg.suwayomi.local_source_dir, manga, preset.name, cover)
+    if to_entry:
+        try:
+            cover = client.thumbnail(manga.id)
+        except suwayomi.SuwayomiError:
+            cover = None
+        local.write_series(cfg.suwayomi.local_source_dir, manga, preset.name, cover)
 
+    downloads = chapters.manga_dir(cfg.suwayomi.downloads_dir, manga)
     job_id = store.create_job(
         manga_id=manga.id,
         title=manga.title,
         preset_json=preset.model_dump_json(),
         settings_hash=settings_hash,
         models=models,
-        output_dir=str(folder),
+        output_dir=str(folder if to_entry else downloads),
         chapters=plans,
         start_at=start_at,
+        output_mode=output_mode,
     )
     return job_id, plans
 
@@ -198,11 +226,14 @@ PREVIEW_KEEP_SECONDS = 24 * 3600
 
 
 def series_on_disk(
-    cfg: Config, client: suwayomi.Client, manga_id: int
+    cfg: Config, store: Store, client: suwayomi.Client, manga_id: int
 ) -> tuple[suwayomi.Manga, list[suwayomi.Chapter], list[chapters.StoredChapter]]:
+    """A series and its downloaded chapters' original pages (backups, for
+    chapters replaced in place)."""
     manga = client.manga(manga_id)
     chapter_list = client.chapters(manga_id)
-    return manga, chapter_list, chapters.downloaded(cfg.suwayomi.downloads_dir, manga, chapter_list)
+    on_disk = chapters.downloaded(cfg.suwayomi.downloads_dir, manga, chapter_list)
+    return manga, chapter_list, [d.stored for d in replace.originals(store, on_disk)]
 
 
 def pick_samples(
@@ -278,7 +309,7 @@ def create_preview(
     """
     if not samples:
         raise PlanError("pick at least one page to preview")
-    manga, _, on_disk = series_on_disk(cfg, client, manga_id)
+    manga, _, on_disk = series_on_disk(cfg, store, client, manga_id)
     by_id = {s.chapter.id: s for s in on_disk}
     models = model_hashes(preset, cfg.models_dir, store)
     prune_previews(cfg, store)
