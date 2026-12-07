@@ -30,7 +30,7 @@ from sloppyomi.steps import Upscaler
 log = logging.getLogger("sloppyomi.worker")
 
 HEARTBEAT_SECONDS = 30
-IDLE_SECONDS = 10
+IDLE_SECONDS = 3
 
 
 def _alive(pid: int) -> bool:
@@ -51,6 +51,7 @@ class ServerClient:
     def __init__(self, url: str, token: str, http: httpx.Client | None = None):
         self.http = http or httpx.Client(base_url=url, timeout=httpx.Timeout(60, read=600))
         self.headers = {"Authorization": f"Bearer {token}"}
+        self._idle_reason: str | None = None
 
     def lease(self, name: str, device: str, memory_mb: int | None) -> dict | None:
         r = self.http.post(
@@ -59,9 +60,12 @@ class ServerClient:
             headers=self.headers,
         )
         r.raise_for_status()
+        reason = r.headers.get("X-Reason") if r.status_code == 204 else None
+        # Log why there is no work once, not on every poll.
+        if reason and reason.split(":")[0] != (self._idle_reason or "").split(":")[0]:
+            log.info("no work: %s", reason)
+        self._idle_reason = reason
         if r.status_code == 204:
-            if reason := r.headers.get("X-Reason"):
-                log.info("no work: %s", reason)
             return None
         return r.json()
 

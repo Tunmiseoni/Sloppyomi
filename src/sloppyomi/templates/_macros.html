@@ -1,0 +1,41 @@
+{% macro bar(done, active, total) -%}
+<div class="bar" role="progressbar" aria-label="Pages processed" aria-valuemin="0"
+     aria-valuemax="{{ total }}" aria-valuenow="{{ done + active }}">
+  {%- if total %}<span class="done" style="width: {{ 100 * done / total }}%"></span><span class="active" style="width: {{ 100 * active / total }}%"></span>{% endif -%}
+</div>
+{%- endmacro %}
+
+{% macro job_status(job, now) -%}
+{% if job.status == "queued" and job.start_at and job.start_at > now -%}
+<span class="status scheduled">Starts {{ job.start_at|time }}</span>
+{%- else -%}
+<span class="status {{ job.status }}">{{ job.status|capitalize }}</span>
+{%- endif %}
+{%- endmacro %}
+
+{% macro chapter_status(row) -%}
+{% if row.status == "leased" -%}
+<span class="status leased">Page {{ row.progress }} of {{ row.pages }}</span>
+{%- elif row.status == "done" -%}
+<span class="status done">Done</span>
+{%- elif row.status == "skipped" -%}
+<span class="status skipped">Up to date</span>
+{%- else -%}
+<span class="status {{ row.status }}">{{ row.status|capitalize }}</span>
+{%- endif %}
+{%- endmacro %}
+
+{% macro step_list(steps) -%}
+<ol>
+  {%- for step in steps %}
+  <li>{{ describe(step) }}
+    {%- if step.type == "route" %}
+    <ol>
+      <li>Grayscale: {% for s in step.grayscale %}{{ describe(s) }}{% if not loop.last %}, then {% endif %}{% else %}unchanged{% endfor %}</li>
+      <li>Colour: {% for s in step.colour %}{{ describe(s) }}{% if not loop.last %}, then {% endif %}{% else %}unchanged{% endfor %}</li>
+    </ol>
+    {%- endif %}
+  </li>
+  {%- endfor %}
+</ol>
+{%- endmacro %}

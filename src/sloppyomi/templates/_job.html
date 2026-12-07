@@ -1,0 +1,23 @@
+{% from "_macros.html" import bar, job_status, chapter_status %}
+<div class="row" style="align-items: center; margin-bottom: 8px">
+  {{ job_status(job, now) }}
+  <div style="flex: 1">{{ bar(job.pages.done, job.pages.active, job.pages.total) }}</div>
+  <span class="muted small">{{ job.pages.done + job.pages.active }} / {{ job.pages.total }} pages</span>
+</div>
+{% if job.error %}<div class="notice">{{ job.error }}</div>{% endif %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Chapter</th><th>Status</th><th class="num">Pages</th><th class="num">Time</th><th class="num hide-narrow">Size</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.name }}{% if row.error and row.status != "done" %}<br><span class="small" style="color: var(--magenta)">{{ row.error }}</span>{% endif %}</td>
+    <td>{{ chapter_status(row) }}{% if row.status == "leased" and row.worker %}<br><span class="muted small">{{ row.worker }}</span>{% endif %}</td>
+    <td class="num">{{ row.pages }}</td>
+    <td class="num">{{ row.seconds|duration if row.seconds else "–" }}</td>
+    <td class="num hide-narrow">{{ row.output_bytes|bytes if row.output_bytes else "–" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

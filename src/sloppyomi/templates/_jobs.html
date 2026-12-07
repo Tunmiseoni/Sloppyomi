@@ -1,0 +1,43 @@
+{% from "_macros.html" import bar, job_status %}
+{% if jobs %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Series</th><th class="hide-narrow">Preset</th><th>Status</th><th>Progress</th><th class="num">Pages</th><th class="num hide-narrow">Added</th></tr></thead>
+  <tbody>
+  {% for job in jobs %}
+  <tr>
+    <td><a href="/jobs/{{ job.id }}">{{ job.title }}</a></td>
+    <td class="hide-narrow">{{ job.preset_name }}</td>
+    <td>{{ job_status(job, now) }}</td>
+    <td>{{ bar(job.pages.done, job.pages.active, job.pages.total) }}</td>
+    <td class="num">{{ job.pages.done + job.pages.active }} / {{ job.pages.total }}</td>
+    <td class="num hide-narrow">{{ job.created_at|time }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p>No jobs yet. <a href="/series">Pick a series</a> to preview and process.</p>
+{% endif %}
+
+<h2>Workers</h2>
+{% if workers %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Name</th><th>Device</th><th class="num">Memory</th><th class="num">Last seen</th></tr></thead>
+  <tbody>
+  {% for w in workers %}
+  <tr>
+    <td>{{ w.name }}</td>
+    <td>{{ w.device }}</td>
+    <td class="num">{{ (w.memory_mb * 1048576)|bytes if w.memory_mb else "–" }}</td>
+    <td class="num">{% if now - w.last_seen < 60 %}Just now{% else %}{{ w.last_seen|time }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No worker has connected yet. <code>sloppyomi serve</code> starts one unless <code>local_worker = false</code>.</p>
+{% endif %}

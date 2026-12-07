@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% set section = "series" %}
+{% block title %}Preview of {{ job.title }} – Sloppyomi{% endblock %}
+{% block main %}
+<p class="small"><a href="/series/{{ job.manga_id }}">{{ job.title }}</a></p>
+<h1>{{ preset.name }} preview</h1>
+<p class="lede">Drag across a page to compare the original (left) with the result (right).</p>
+
+{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+
+<div id="preview" {% if active %}hx-ext="sse" sse-connect="/previews/{{ job.id }}/events" sse-swap="update" sse-close="close"{% endif %}>
+{% include "_preview_samples.html" %}
+</div>
+
+<h2>Process the series with {{ preset.name }}</h2>
+<form method="post" action="/previews/{{ job.id }}/start">
+  <div class="row">
+    <label>Chapters<input name="chapters" data-estimate-range placeholder="All, or e.g. 1-10" value="{{ (form or {}).chapters or '' }}"></label>
+    <label>Start at<input name="start" placeholder="Now, or e.g. 01:00" value="{{ (form or {}).start or '' }}"></label>
+    <button type="submit">Start job</button>
+  </div>
+</form>
+<p id="range-estimate" class="muted small" aria-live="polite"></p>
+<p class="small">Not right? <a href="/series/{{ job.manga_id }}">Try another preset or other pages</a>, or <a href="/presets">edit presets</a>.</p>
+
+{% if active %}
+<form method="post" action="/jobs/{{ job.id }}/cancel">
+  <input type="hidden" name="next" value="/series/{{ job.manga_id }}">
+  <button class="quiet" type="submit">Cancel preview</button>
+</form>
+{% endif %}
+{% endblock %}

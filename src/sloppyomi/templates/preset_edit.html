@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% set section = "presets" %}
+{% block title %}{{ data.name or "New preset" }} – Sloppyomi{% endblock %}
+{% block main %}
+<p class="small"><a href="/presets">Presets</a></p>
+<h1>{% if preset_id %}Edit preset{% else %}New preset{% endif %}</h1>
+<p class="lede">Each page goes through the steps from top to bottom. Changes only affect jobs started after you save.</p>
+{% include "_preset_editor.html" %}
+{% endblock %}

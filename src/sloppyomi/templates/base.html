@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Sloppyomi{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/htmx-sse.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/series">Sloppyomi</a>
+  <nav aria-label="Main">
+    <a href="/series" {% if section == "series" %}aria-current="page"{% endif %}>Series</a>
+    <a href="/jobs" {% if section == "jobs" %}aria-current="page"{% endif %}>Jobs</a>
+    <a href="/presets" {% if section == "presets" %}aria-current="page"{% endif %}>Presets</a>
+  </nav>
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

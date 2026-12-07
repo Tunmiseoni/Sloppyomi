@@ -8,6 +8,10 @@ Workers lease one chapter at a time. A lease has a random token and an
 expiry; heartbeats extend it. If a worker goes silent (crash, sleep), the
 lease expires and the chapter goes back to pending. A stale worker's late
 result is refused because its token no longer matches.
+
+A preview is stored as a job of kind 'preview' whose rows are single pages
+(`page` names the page inside the chapter). Workers lease preview pages
+before any chapter, and otherwise treat them as one-page chapters.
 """
 
 import json
@@ -32,6 +36,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     models_json TEXT NOT NULL,
     output_dir TEXT NOT NULL,
     status TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'job',
+    info_json TEXT,
     start_at REAL,
     created_at REAL NOT NULL,
     finished_at REAL,
@@ -45,6 +51,7 @@ CREATE TABLE IF NOT EXISTS job_chapters (
     name TEXT NOT NULL,
     number REAL NOT NULL,
     source_path TEXT NOT NULL,
+    page TEXT,
     output_path TEXT NOT NULL,
     pages INTEGER NOT NULL,
     source_bytes INTEGER NOT NULL,
@@ -65,6 +72,12 @@ CREATE TABLE IF NOT EXISTS workers (
     memory_mb INTEGER,
     last_seen REAL
 );
+CREATE TABLE IF NOT EXISTS presets (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    preset_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS model_hashes (
     path TEXT PRIMARY KEY,
     size INTEGER NOT NULL,
@@ -72,6 +85,12 @@ CREATE TABLE IF NOT EXISTS model_hashes (
     sha256 TEXT NOT NULL
 );
 """
+
+# Columns added after the first release, for databases created before them.
+_MIGRATIONS = {
+    "jobs": {"kind": "TEXT NOT NULL DEFAULT 'job'", "info_json": "TEXT"},
+    "job_chapters": {"page": "TEXT"},
+}
 
 
 @dataclass(frozen=True)
@@ -84,6 +103,7 @@ class ChapterPlan:
     pages: int
     source_bytes: int
     skip: bool = False
+    page: str | None = None  # a single page (previews)
 
 
 @dataclass(frozen=True)
@@ -98,6 +118,7 @@ class Lease:
     preset_json: str
     settings_hash: str
     models: dict[str, str]  # model file name -> sha256
+    page: str | None = None  # set for a preview page: only this page is processed
 
 
 class Store:
@@ -111,6 +132,11 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(_SCHEMA)
+        for table, columns in _MIGRATIONS.items():
+            have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for column, definition in columns.items():
+                if column not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _tx(self):
         return _Transaction(self._db, self._lock)
@@ -127,13 +153,15 @@ class Store:
         output_dir: str,
         chapters: list[ChapterPlan],
         start_at: float | None = None,
+        kind: str = "job",
+        info: dict | None = None,
     ) -> int:
         now = self.clock()
         with self._tx() as db:
             job_id = db.execute(
                 """INSERT INTO jobs (manga_id, title, preset_json, settings_hash, models_json,
-                       output_dir, status, start_at, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
+                       output_dir, status, kind, info_json, start_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
                 (
                     manga_id,
                     title,
@@ -141,14 +169,16 @@ class Store:
                     settings_hash,
                     json.dumps(models),
                     output_dir,
+                    kind,
+                    json.dumps(info) if info is not None else None,
                     start_at,
                     now,
                 ),
             ).lastrowid
             db.executemany(
                 """INSERT INTO job_chapters (job_id, position, chapter_id, name, number,
-                       source_path, output_path, pages, source_bytes, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       source_path, page, output_path, pages, source_bytes, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         job_id,
@@ -157,6 +187,7 @@ class Store:
                         c.name,
                         c.number,
                         c.source_path,
+                        c.page,
                         c.output_path,
                         c.pages,
                         c.source_bytes,
@@ -183,26 +214,59 @@ class Store:
             )
             return cur.rowcount > 0
 
-    def jobs(self) -> list[dict]:
-        """Every job, newest first, with chapter counts by status."""
+    def jobs(self, kind: str = "job") -> list[dict]:
+        """Every job of this kind, newest first, with chapter and page counts."""
         self.expire_leases()
         with self._tx() as db:
-            rows = db.execute("SELECT * FROM jobs ORDER BY id DESC").fetchall()
+            rows = db.execute(
+                "SELECT * FROM jobs WHERE kind = ? ORDER BY id DESC", (kind,)
+            ).fetchall()
             counts = db.execute(
-                """SELECT job_id, status, COUNT(*) AS n
-                   FROM job_chapters GROUP BY job_id, status"""
+                """SELECT c.job_id, c.status, COUNT(*) AS n, SUM(c.pages) AS pages,
+                          SUM(c.progress) AS progress
+                   FROM job_chapters c JOIN jobs j ON j.id = c.job_id
+                   WHERE j.kind = ? GROUP BY c.job_id, c.status""",
+                (kind,),
             ).fetchall()
         by_job: dict[int, dict] = {}
+        pages: dict[int, dict] = {}
         for c in counts:
             by_job.setdefault(c["job_id"], {})[c["status"]] = c["n"]
-        result = []
-        for r in rows:
-            job = dict(r)
-            job.pop("preset_json")
-            job["models"] = json.loads(job.pop("models_json"))
-            job["chapters"] = by_job.get(r["id"], {})
-            result.append(job)
-        return result
+            # done: pages in finished chapters; active: pages done in leased ones.
+            p = pages.setdefault(c["job_id"], {"total": 0, "done": 0, "active": 0})
+            p["total"] += c["pages"]
+            if c["status"] in ("done", "skipped"):
+                p["done"] += c["pages"]
+            elif c["status"] == "leased":
+                p["active"] += c["progress"]
+        return [self._job_dict(r, by_job.get(r["id"], {}), pages.get(r["id"])) for r in rows]
+
+    def job(self, job_id: int) -> dict | None:
+        """One job (of any kind), including its preset."""
+        self.expire_leases()
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            counts = db.execute(
+                "SELECT status, COUNT(*) AS n FROM job_chapters WHERE job_id = ? GROUP BY status",
+                (job_id,),
+            ).fetchall()
+        if row is None:
+            return None
+        job = self._job_dict(row, {c["status"]: c["n"] for c in counts})
+        job["preset_json"] = row["preset_json"]
+        return job
+
+    @staticmethod
+    def _job_dict(row, counts: dict, pages: dict | None = None) -> dict:
+        job = dict(row)
+        job["preset_name"] = json.loads(job.pop("preset_json")).get("name", "")
+        job["models"] = json.loads(job.pop("models_json"))
+        info = job.pop("info_json")
+        job["info"] = json.loads(info) if info else None
+        job["chapters"] = counts
+        if pages is not None:
+            job["pages"] = pages
+        return job
 
     def job_chapters(self, job_id: int) -> list[dict]:
         with self._tx() as db:
@@ -211,8 +275,24 @@ class Store:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def delete_previews(self, before: float) -> list[str]:
+        """Delete previews created before a time that are not running.
+
+        Returns their output folders, for the caller to remove.
+        """
+        with self._tx() as db:
+            rows = db.execute(
+                """SELECT id, output_dir FROM jobs
+                   WHERE kind = 'preview' AND created_at < ? AND status NOT IN ('queued', 'running')""",
+                (before,),
+            ).fetchall()
+            ids = [(r["id"],) for r in rows]
+            db.executemany("DELETE FROM job_chapters WHERE job_id = ?", ids)
+            db.executemany("DELETE FROM jobs WHERE id = ?", ids)
+        return [r["output_dir"] for r in rows]
+
     def output_ratio(self, settings_hash: str, minimum_samples: int = 3) -> float | None:
-        """Output/input size ratio of finished chapters with these settings."""
+        """Output/input size ratio of finished chapters (or preview pages) with these settings."""
         with self._tx() as db:
             row = db.execute(
                 """SELECT COUNT(*) AS n, SUM(c.output_bytes) AS out, SUM(c.source_bytes) AS src
@@ -246,25 +326,26 @@ class Store:
             )
             return cur.rowcount
 
-    def lease(self, worker: str) -> Lease | None:
+    def lease(self, worker: str, previews_only: bool = False) -> Lease | None:
         """Give the worker the next chapter, or None if nothing is ready.
 
-        Jobs run in the order they were created; a job with a start time
-        waits until then, without holding up later jobs that may start now.
+        Preview pages come first, since someone is waiting on them. Jobs run
+        in the order they were created; a job with a start time waits until
+        then, without holding up later jobs that may start now.
         """
         self.expire_leases()
         now = self.clock()
         with self._tx() as db:
             row = db.execute(
-                """SELECT c.id AS chapter_row, c.name, c.source_path, c.output_path, c.pages,
-                          j.id AS job_id, j.preset_json, j.settings_hash, j.models_json
+                f"""SELECT {_LEASE_COLUMNS}
                    FROM job_chapters c JOIN jobs j ON j.id = c.job_id
                    WHERE j.status IN ('queued', 'running')
                      AND (j.start_at IS NULL OR j.start_at <= ?)
                      AND c.status = 'pending'
-                   ORDER BY j.id, c.position
+                     AND (? = 0 OR j.kind = 'preview')
+                   ORDER BY j.kind = 'preview' DESC, j.id, c.position
                    LIMIT 1""",
-                (now,),
+                (now, previews_only),
             ).fetchone()
             if row is None:
                 return None
@@ -279,44 +360,19 @@ class Store:
                 "UPDATE jobs SET status = 'running' WHERE id = ? AND status = 'queued'",
                 (row["job_id"],),
             )
-        return Lease(
-            token=token,
-            job_id=row["job_id"],
-            chapter_row=row["chapter_row"],
-            chapter_name=row["name"],
-            source_path=row["source_path"],
-            output_path=row["output_path"],
-            pages=row["pages"],
-            preset_json=row["preset_json"],
-            settings_hash=row["settings_hash"],
-            models=json.loads(row["models_json"]),
-        )
+        return _lease(token, row)
 
     def get_lease(self, token: str) -> Lease | None:
         """A live lease by token (None if expired, finished or cancelled)."""
         with self._tx() as db:
             row = db.execute(
-                """SELECT c.id AS chapter_row, c.name, c.source_path, c.output_path, c.pages,
-                          j.id AS job_id, j.preset_json, j.settings_hash, j.models_json
+                f"""SELECT {_LEASE_COLUMNS}
                    FROM job_chapters c JOIN jobs j ON j.id = c.job_id
                    WHERE c.lease_token = ? AND c.status = 'leased' AND c.lease_expires >= ?
                      AND j.status = 'running'""",
                 (token, self.clock()),
             ).fetchone()
-        if row is None:
-            return None
-        return Lease(
-            token=token,
-            job_id=row["job_id"],
-            chapter_row=row["chapter_row"],
-            chapter_name=row["name"],
-            source_path=row["source_path"],
-            output_path=row["output_path"],
-            pages=row["pages"],
-            preset_json=row["preset_json"],
-            settings_hash=row["settings_hash"],
-            models=json.loads(row["models_json"]),
-        )
+        return None if row is None else _lease(token, row)
 
     def heartbeat(self, token: str, progress: int) -> bool:
         """Extend a lease. False means the worker should stop (expired or cancelled)."""
@@ -388,6 +444,46 @@ class Store:
             ("failed" if failed else "done", now, failed, failed, job_id),
         )
 
+    # --- saved presets ---
+
+    def presets(self) -> list[dict]:
+        with self._tx() as db:
+            rows = db.execute("SELECT * FROM presets ORDER BY name COLLATE NOCASE").fetchall()
+        return [dict(r) for r in rows]
+
+    def preset(self, preset_id: int) -> dict | None:
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
+        return dict(row) if row else None
+
+    def preset_by_name(self, name: str) -> dict | None:
+        with self._tx() as db:
+            row = db.execute("SELECT * FROM presets WHERE name = ?", (name,)).fetchone()
+        return dict(row) if row else None
+
+    def save_preset(self, preset_id: int | None, name: str, preset_json: str) -> int:
+        """Insert (no id) or update a preset. ValueError if the name is taken."""
+        try:
+            with self._tx() as db:
+                if preset_id is None:
+                    return db.execute(
+                        "INSERT INTO presets (name, preset_json, updated_at) VALUES (?, ?, ?)",
+                        (name, preset_json, self.clock()),
+                    ).lastrowid
+                cur = db.execute(
+                    "UPDATE presets SET name = ?, preset_json = ?, updated_at = ? WHERE id = ?",
+                    (name, preset_json, self.clock(), preset_id),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"no saved preset {preset_id}")
+                return preset_id
+        except sqlite3.IntegrityError:
+            raise ValueError(f"a preset named '{name}' already exists") from None
+
+    def delete_preset(self, preset_id: int) -> bool:
+        with self._tx() as db:
+            return db.execute("DELETE FROM presets WHERE id = ?", (preset_id,)).rowcount > 0
+
     # --- workers and models ---
 
     def worker_seen(self, name: str, device: str, memory_mb: int | None) -> None:
@@ -419,6 +515,26 @@ class Store:
                 "INSERT OR REPLACE INTO model_hashes (path, size, mtime, sha256) VALUES (?, ?, ?, ?)",
                 (str(path), st.st_size, st.st_mtime, sha256),
             )
+
+
+_LEASE_COLUMNS = """c.id AS chapter_row, c.name, c.source_path, c.page, c.output_path, c.pages,
+       j.id AS job_id, j.preset_json, j.settings_hash, j.models_json"""
+
+
+def _lease(token: str, row) -> Lease:
+    return Lease(
+        token=token,
+        job_id=row["job_id"],
+        chapter_row=row["chapter_row"],
+        chapter_name=row["name"],
+        source_path=row["source_path"],
+        output_path=row["output_path"],
+        pages=row["pages"],
+        preset_json=row["preset_json"],
+        settings_hash=row["settings_hash"],
+        models=json.loads(row["models_json"]),
+        page=row["page"],
+    )
 
 
 class _Transaction:

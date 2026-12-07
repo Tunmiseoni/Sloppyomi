@@ -1,0 +1,14 @@
+<div class="sample" id="sample-{{ s.slot }}">
+  <img src="{{ s.src }}" alt="Page {{ s.page_no }} of {{ s.chapter.name }}">
+  <input type="hidden" name="sample_chapter" value="{{ s.chapter.id }}">
+  <input type="hidden" name="sample_page" value="{{ s.page }}">
+  <div class="row" hx-get="/series/{{ s.manga_id }}/sample" hx-trigger="change" hx-include="this"
+       hx-vals='{"slot": {{ s.slot }}}' hx-target="#sample-{{ s.slot }}" hx-swap="outerHTML">
+    <select name="chapter" aria-label="Chapter">
+      {% for c in on_disk %}<option value="{{ c.chapter.id }}" {% if c.chapter.id == s.chapter.id %}selected{% endif %}>{{ c.chapter.name }}</option>{% endfor %}
+    </select>
+    <input type="number" name="page_no" min="1" max="{{ s.page_count }}" value="{{ s.page_no }}" aria-label="Page number">
+    <button type="button" class="quiet tiny" hx-get="/series/{{ s.manga_id }}/sample?shuffle=true">Random</button>
+  </div>
+  <span class="muted small">Page {{ s.page_no }} of {{ s.page_count }}</span>
+</div>

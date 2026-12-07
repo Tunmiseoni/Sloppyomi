@@ -1,0 +1,54 @@
+{% set e = estimate %}
+<div data-estimate data-chapters="{{ e.chapters|tojson|forceescape }}"
+     data-ratio="{{ e.ratio if e.ratio is not none else '' }}"
+     data-spp="{{ e.seconds_per_page if e.seconds_per_page is not none else '' }}">
+  {% if active %}
+  <div class="notice wait">Processing sample pages: {{ e.measured }} of {{ rows|length }} done. When a job is running, the preview waits for the chapter in progress to finish.</div>
+  {% elif job.status == "failed" %}
+  <div class="notice">Some pages failed. The error is shown under each page.</div>
+  {% elif job.status == "cancelled" %}
+  <div class="notice wait">This preview was cancelled.</div>
+  {% endif %}
+  <div class="figures">
+    <div><strong>{{ e.seconds_per_page|duration }}</strong><span>per page</span></div>
+    <div><strong>{% if e.ratio is not none %}{{ "%.1f"|format(e.ratio) }}×{% else %}–{% endif %}</strong><span>file size of the original</span></div>
+    <div><strong>{{ e.output_bytes|bytes }}</strong><span>for all {{ e.chapters|length }} chapters</span></div>
+    <div><strong>{{ e.seconds|duration }}</strong><span>to process all {{ e.pages }} pages</span></div>
+  </div>
+</div>
+
+<div class="compare-list">
+{% for r in rows %}{% set i = loop.index0 %}
+<section aria-label="{{ r.name }}, {{ r.page }}">
+  <div class="compare-head">
+    <h3>{{ r.name }}, {{ r.page }}</h3>
+    {% if r.status == "done" %}
+    <span class="facts">{{ r.source_bytes|bytes }} to {{ r.output_bytes|bytes }} in {{ r.seconds|duration }}</span>
+    {% if r.parts|length == 1 %}<button class="quiet tiny" type="button" data-zoom="viewport-{{ i }}" aria-pressed="false">Actual size</button>{% endif %}
+    {% endif %}
+  </div>
+  {% if r.status == "done" and r.parts|length == 1 %}
+  <div class="viewport" id="viewport-{{ i }}">
+    <div class="compare">
+      <img class="after" src="/previews/{{ job.id }}/{{ i }}/after/0" alt="After">
+      <img class="before" src="/previews/{{ job.id }}/{{ i }}/before" alt="Before">
+      <input class="slider" type="range" min="0" max="100" value="50" aria-label="Swipe between before and after">
+    </div>
+  </div>
+  <div class="compare-labels"><span>Before</span><span>After</span></div>
+  {% elif r.status == "done" %}
+  <p class="muted small">This page was split into {{ r.parts|length }} parts to fit the image format's size limit, so it is shown side by side.</p>
+  <div class="viewport">
+    <div class="side-by-side">
+      <img src="/previews/{{ job.id }}/{{ i }}/before" alt="Before">
+      <div>{% for part in r.parts %}<img src="/previews/{{ job.id }}/{{ i }}/after/{{ loop.index0 }}" alt="After, part {{ loop.index }}">{% endfor %}</div>
+    </div>
+  </div>
+  {% elif r.status == "failed" %}
+  <div class="notice">{{ r.error }}</div>
+  {% else %}
+  <div class="waiting">{% if r.status == "leased" %}Processing on {{ r.worker }}…{% elif active %}Waiting for the worker{% else %}Not processed{% endif %}</div>
+  {% endif %}
+</section>
+{% endfor %}
+</div>

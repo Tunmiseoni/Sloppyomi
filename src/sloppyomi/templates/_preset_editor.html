@@ -1,0 +1,110 @@
+{% macro number(path, field, label, value, min=none, hint=none) -%}
+<label>{{ label }}
+  <input type="number" name="{{ path }}.{{ field }}" value="{{ value if value is not none else '' }}"
+         {% if min is not none %}min="{{ min }}"{% endif %} step="any" {% if hint %}placeholder="{{ hint }}"{% endif %}>
+</label>
+{%- endmacro %}
+
+{% macro add_buttons(path, kinds) -%}
+<div class="add">Add
+  {% for kind in kinds %}<button class="quiet tiny" name="op" value="add:{{ path }}:{{ kind }}">{{ step_titles[kind]|lower if kind != "route" else "route" }}</button>{% endfor %}
+</div>
+{%- endmacro %}
+
+{% macro step_card(step, path, index, count, top, models) -%}
+<li class="step {{ step.type }}">
+  <input type="hidden" name="{{ path }}.type" value="{{ step.type }}">
+  <div class="step-head">
+    <h3>{{ step_titles[step.type] }}</h3>
+    {% if step.type != "encode" %}
+    {% set last_movable = count - 2 if top else count - 1 %}
+    <button class="quiet tiny" name="op" value="up:{{ path }}" {% if index == 0 %}disabled{% endif %} aria-label="Move {{ step_titles[step.type]|lower }} step up">Up</button>
+    <button class="quiet tiny" name="op" value="down:{{ path }}" {% if index >= last_movable %}disabled{% endif %} aria-label="Move {{ step_titles[step.type]|lower }} step down">Down</button>
+    <button class="danger tiny" name="op" value="remove:{{ path }}">Remove</button>
+    {% endif %}
+  </div>
+
+  {% if step.type == "upscale" %}
+  <label>Model
+    <select class="model" name="{{ path }}.model">
+      {% for m in models %}<option value="{{ m }}" {% if m == step.model %}selected{% endif %}>{{ m }}</option>{% endfor %}
+      {% if step.model not in models %}<option value="{{ step.model }}" selected>{{ step.model or "No model chosen" }} (not in the models folder)</option>{% endif %}
+    </select>
+  </label>
+  <div class="row">
+    {{ number(path, "tile", "Tile size (px)", step.tile, 64) }}
+    {{ number(path, "overlap", "Tile overlap (px)", step.overlap, 0) }}
+  </div>
+  <p class="muted small">Larger tiles are faster but use more GPU memory. Less overlap is faster but can leave visible seams.</p>
+
+  {% elif step.type == "resize" %}
+  <div class="row">
+    {{ number(path, "scale", "Scale by", step.scale, 0, "e.g. 0.5") }}
+    {{ number(path, "max_width", "Max width (px)", step.max_width, 1, "No limit") }}
+    {{ number(path, "max_height", "Max height (px)", step.max_height, 1, "No limit") }}
+  </div>
+
+  {% elif step.type == "route" %}
+  <p class="muted small">Grayscale pages and colour pages go through different steps, so a black-and-white model never sees a colour page.</p>
+  <div class="branches">
+    {% for branch, label in [("grayscale", "Grayscale pages"), ("colour", "Colour pages")] %}
+    <div class="branch">
+      <h3>{{ label }}</h3>
+      {% set inner = step[branch] %}
+      {% if inner %}
+      <ol class="steps">
+        {% for s in inner %}{{ step_card(s, path ~ "." ~ branch ~ "." ~ loop.index0, loop.index0, inner|length, false, models) }}{% endfor %}
+      </ol>
+      {% else %}
+      <p class="muted small">Left unchanged.</p>
+      {% endif %}
+      {{ add_buttons(path ~ "." ~ branch, ["upscale", "resize"]) }}
+    </div>
+    {% endfor %}
+  </div>
+
+  {% elif step.type == "encode" %}
+  <div class="row">
+    <label>Format
+      <select name="{{ path }}.format">
+        {% for f, label in [("webp", "WebP"), ("jpeg", "JPEG"), ("png", "PNG")] %}<option value="{{ f }}" {% if f == step.format %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    {{ number(path, "quality", "Quality (1–100)", step.quality, 1) }}
+    {{ number(path, "max_height", "Split pages taller than (px)", step.max_height, 1, "Format limit") }}
+    <label class="check"><input type="checkbox" name="{{ path }}.lossless" value="true" {% if step.lossless and step.lossless not in ("false", "off") %}checked{% endif %}> Lossless WebP</label>
+  </div>
+  {% endif %}
+</li>
+{%- endmacro %}
+
+<form id="editor" method="post" action="/presets/editor" hx-post="/presets/editor" hx-target="this" hx-swap="outerHTML">
+  {# Enter in a field saves, rather than pressing the first step button. #}
+  <button name="op" value="save" tabindex="-1" aria-hidden="true" style="position: absolute; left: -9999px">Save preset</button>
+  {% if errors %}
+  <div class="notice" role="alert"><strong>The preset can't be saved yet:</strong>
+    <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <input type="hidden" name="id" value="{{ preset_id or '' }}">
+  <div class="row" style="margin-bottom: 18px">
+    <label style="flex: 0 1 420px">Name
+      <input name="name" value="{{ data.name }}" placeholder="e.g. Manga 2x sharp">
+    </label>
+  </div>
+  <p class="muted small">Processed series appear in Suwayomi as “Title [{{ data.name or "name" }}]”.</p>
+  {% if not models %}<div class="notice wait">No models found in the models folder. Add .pth or .safetensors files there to choose them here.</div>{% endif %}
+
+  {# New steps go in before the final save step, so the add buttons sit there too. #}
+  {% set count = data.steps|length %}
+  <ol class="steps">
+    {% for step in data.steps[:-1] %}{{ step_card(step, "steps." ~ loop.index0, loop.index0, count, true, models) }}{% endfor %}
+    <li>{{ add_buttons("steps", ["upscale", "resize", "route"]) }}</li>
+    {{ step_card(data.steps[-1], "steps." ~ (count - 1), count - 1, count, true, models) }}
+  </ol>
+
+  <div class="actions">
+    <button name="op" value="save">Save preset</button>
+    <a href="/presets">Discard changes</a>
+  </div>
+</form>

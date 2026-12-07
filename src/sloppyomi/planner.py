@@ -2,6 +2,8 @@
 
 import datetime as dt
 import hashlib
+import random
+import secrets
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -171,3 +173,122 @@ def create_job(
         start_at=start_at,
     )
     return job_id, plans
+
+
+def resolve_preset(ref: str, store: Store) -> pipeline.Preset:
+    """A preset from 'starter:<key>', 'saved:<id>', a saved preset's name, a starter
+    key, or a preset JSON file."""
+    kind, _, value = ref.partition(":")
+    if kind == "starter" and value in pipeline.STARTER_PRESETS:
+        return pipeline.STARTER_PRESETS[value]
+    if kind == "saved" and value.isdigit() and (saved := store.preset(int(value))):
+        return pipeline.Preset.model_validate_json(saved["preset_json"])
+    if saved := store.preset_by_name(ref):
+        return pipeline.Preset.model_validate_json(saved["preset_json"])
+    return pipeline.load_preset(ref)
+
+
+# --- previews ---
+
+PREVIEW_PAGES = 3
+# How far into the first chapter to look for a colour page (usually the cover).
+COLOUR_SCAN_PAGES = 30
+PREVIEW_KEEP_SECONDS = 24 * 3600
+
+
+def series_on_disk(
+    cfg: Config, client: suwayomi.Client, manga_id: int
+) -> tuple[suwayomi.Manga, list[suwayomi.Chapter], list[chapters.StoredChapter]]:
+    manga = client.manga(manga_id)
+    chapter_list = client.chapters(manga_id)
+    return manga, chapter_list, chapters.downloaded(cfg.suwayomi.downloads_dir, manga, chapter_list)
+
+
+def pick_samples(
+    on_disk: list[chapters.StoredChapter],
+    count: int = PREVIEW_PAGES,
+    rng: random.Random | None = None,
+) -> list[tuple[chapters.StoredChapter, str]]:
+    """Pages to preview: the first colour page, if one is near the start, plus
+    random grayscale pages (any pages if few are grayscale)."""
+    rng = rng or random.Random()
+    picks: list[tuple[chapters.StoredChapter, str]] = []
+    if not on_disk:
+        return picks
+    first = on_disk[0]
+    for name in first.page_names()[:COLOUR_SCAN_PAGES]:
+        if not first.page(name).grayscale:
+            picks.append((first, name))
+            break
+    for attempt in range(count * 6):
+        if len(picks) >= count:
+            break
+        stored = rng.choice(on_disk)
+        name = rng.choice(stored.page_names())
+        if (stored, name) in picks:
+            continue
+        # Insist on grayscale for the first few tries, then take anything.
+        if attempt < count * 3 and not stored.page(name).grayscale:
+            continue
+        picks.append((stored, name))
+    return picks
+
+
+def prune_previews(cfg: Config, store: Store) -> None:
+    root = (cfg.data_dir / "previews").resolve()
+    for folder in store.delete_previews(store.clock() - PREVIEW_KEEP_SECONDS):
+        path = Path(folder).resolve()
+        if path.parent == root:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def create_preview(
+    cfg: Config,
+    store: Store,
+    client: suwayomi.Client,
+    manga_id: int,
+    preset: pipeline.Preset,
+    samples: list[tuple[int, str]],
+) -> int:
+    """Queue a preview of `preset` on the given (chapter id, page name) samples.
+
+    The preview also records each downloaded chapter's number, page count and
+    size, so the page can estimate a full run over any chapter range.
+    """
+    if not samples:
+        raise PlanError("pick at least one page to preview")
+    manga, _, on_disk = series_on_disk(cfg, client, manga_id)
+    by_id = {s.chapter.id: s for s in on_disk}
+    models = model_hashes(preset, cfg.models_dir, store)
+    prune_previews(cfg, store)
+    folder = cfg.data_dir / "previews" / secrets.token_hex(8)
+
+    plans = []
+    for i, (chapter_id, page) in enumerate(samples):
+        stored = by_id.get(chapter_id)
+        if stored is None or page not in stored.page_names():
+            raise PlanError(f"page {page!r} of chapter {chapter_id} is not on disk")
+        plans.append(
+            ChapterPlan(
+                chapter_id=chapter_id,
+                name=stored.chapter.name,
+                number=stored.chapter.number,
+                source_path=str(stored.path),
+                output_path=str(folder / f"{i}.cbz"),
+                pages=1,
+                source_bytes=stored.page_bytes(page),
+                page=page,
+            )
+        )
+    info = {"chapters": [[s.chapter.number, len(s.page_names()), s.size_bytes()] for s in on_disk]}
+    return store.create_job(
+        manga_id=manga.id,
+        title=manga.title,
+        preset_json=preset.model_dump_json(),
+        settings_hash=preset.settings_hash(),
+        models=models,
+        output_dir=str(folder),
+        chapters=plans,
+        kind="preview",
+        info=info,
+    )

@@ -60,7 +60,7 @@ def env(tmp_path):
     )
     store = Store(tmp_path / "db.sqlite")
     suwayomi = FakeSuwayomi([Chapter(n, f"Chapter {n}", None, n, n, True) for n in (1, 2)])
-    http = TestClient(create_app(cfg, store, TOKEN, suwayomi))
+    http = TestClient(create_app(cfg, store, TOKEN, suwayomi), base_url="http://127.0.0.1:4568")
     return cfg, store, suwayomi, http
 
 
