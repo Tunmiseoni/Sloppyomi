@@ -5,6 +5,8 @@ description = "Scheduled processing jobs (e.g. AI upscaling) for manga downloade
 authors = [
     { name = "Tunmiseoni", email = "76279960+Tunmiseoni@users.noreply.github.com" }
 ]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "fastapi>=0.165.2",
