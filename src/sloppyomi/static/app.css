@@ -155,6 +155,7 @@ label.check { display: flex; align-items: center; gap: 6px; color: var(--ink); f
 .shelf a:hover img { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .shelf .title { font-weight: 600; line-height: 1.25; }
 .shelf .meta { font-size: 13px; color: var(--muted); }
+.shelf + p { margin-top: 20px; }
 
 .series-head { display: flex; gap: 20px; align-items: flex-start; margin-bottom: 8px; }
 .series-head img { width: 96px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 3px; background: var(--panel); }

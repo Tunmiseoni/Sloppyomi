@@ -5,6 +5,7 @@ import hashlib
 import random
 import secrets
 import shutil
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -210,7 +211,12 @@ def pick_samples(
     rng: random.Random | None = None,
 ) -> list[tuple[chapters.StoredChapter, str]]:
     """Pages to preview: the first colour page, if one is near the start, plus
-    random grayscale pages (any pages if few are grayscale)."""
+    random grayscale pages (any pages if few are grayscale).
+
+    Random picks skip pages under half their chapter's median file size:
+    those are blank, credits or filler pages, which say little about the
+    result and skew the size and time estimates.
+    """
     rng = rng or random.Random()
     picks: list[tuple[chapters.StoredChapter, str]] = []
     if not on_disk:
@@ -220,17 +226,32 @@ def pick_samples(
         if not first.page(name).grayscale:
             picks.append((first, name))
             break
-    for attempt in range(count * 6):
+
+    medians: dict[chapters.StoredChapter, float] = {}
+
+    def typical(stored: chapters.StoredChapter, name: str) -> bool:
+        if stored not in medians:
+            medians[stored] = statistics.median(stored.page_bytes(n) for n in stored.page_names())
+        return stored.page_bytes(name) >= medians[stored] / 2
+
+    candidates = [(s, n) for s in on_disk for n in s.page_names()]
+    rng.shuffle(candidates)
+    # Prefer typical grayscale pages, decoding a bounded number of images to find
+    # them; then fill any remaining slots with whatever comes next.
+    decoded = 0
+    for stored, name in candidates:
+        if len(picks) >= count or decoded >= count * 10:
+            break
+        if (stored, name) in picks or not typical(stored, name):
+            continue
+        decoded += 1
+        if stored.page(name).grayscale:
+            picks.append((stored, name))
+    for candidate in candidates:
         if len(picks) >= count:
             break
-        stored = rng.choice(on_disk)
-        name = rng.choice(stored.page_names())
-        if (stored, name) in picks:
-            continue
-        # Insist on grayscale for the first few tries, then take anything.
-        if attempt < count * 3 and not stored.page(name).grayscale:
-            continue
-        picks.append((stored, name))
+        if candidate not in picks:
+            picks.append(candidate)
     return picks
 
 
